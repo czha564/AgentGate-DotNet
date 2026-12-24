@@ -1,0 +1,41 @@
+@baseUrl = http://localhost:5034
+
+### 1. Create a test session
+# @name createSession
+POST {{baseUrl}}/api/sessions
+
+### 2. Create a pending approval request for the session
+# @name createApproval
+POST {{baseUrl}}/api/sessions/{{createSession.response.body.id}}/approvals
+Content-Type: application/json
+
+{
+  "targetRelativePath": "notes/approval-test.md",
+  "proposedContent": "# Approval Test\nApproved via .http file!",
+  "reason": "Verify approval flow and sandbox write"
+}
+
+### 3. List pending approvals
+GET {{baseUrl}}/api/approvals?status=Pending
+
+### 4. Submit approval decision (Approve)
+POST {{baseUrl}}/api/approvals/{{createApproval.response.body.id}}/decision
+Content-Type: application/json
+
+{
+  "decision": "Approve"
+}
+
+### 5. Negative test: duplicate decision should return 400 Bad Request
+POST {{baseUrl}}/api/approvals/{{createApproval.response.body.id}}/decision
+Content-Type: application/json
+
+{
+  "decision": "Approve"
+}
+
+### 6. List all approvals to verify status is Approved
+GET {{baseUrl}}/api/approvals
+
+### 7. List workspace files to verify notes/approval-test.md was written
+GET {{baseUrl}}/api/workspace/files

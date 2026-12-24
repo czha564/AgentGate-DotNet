@@ -1,0 +1,32 @@
+@baseUrl = http://localhost:5034
+
+### 1. Create a session for SSE testing
+# @name createSession
+POST {{baseUrl}}/api/sessions
+Content-Type: application/json
+
+{
+  "title": "SSE Test Session"
+}
+
+### 2. Copy the session ID above and run this in PowerShell BEFORE step 3:
+# curl.exe -N "http://localhost:5034/api/sessions/<SESSION_ID>/events"
+
+### 3. Trigger approval.created event
+# @name createApproval
+POST {{baseUrl}}/api/sessions/{{createSession.response.body.id}}/approvals
+Content-Type: application/json
+
+{
+  "targetRelativePath": "notes/sse-test.md",
+  "proposedContent": "# SSE Test\nHello from real-time event bus!",
+  "reason": "Testing SSE push"
+}
+
+### 4. Trigger approval.decided event (Approved)
+POST {{baseUrl}}/api/approvals/{{createApproval.response.body.id}}/decision
+Content-Type: application/json
+
+{
+  "decision": "Approve"
+}

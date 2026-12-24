@@ -1,0 +1,22 @@
+@baseUrl = http://localhost:5034
+
+### 1. Health check
+GET {{baseUrl}}/health
+
+### 2. Create a test session
+POST {{baseUrl}}/api/sessions
+
+### 3. Get all sessions (verify data is persisted in SQLite)
+GET {{baseUrl}}/api/sessions
+
+### 4. Basic sandbox write test
+POST {{baseUrl}}/api/workspace/write
+Content-Type: application/json
+
+{
+  "relativePath": "notes/sandbox-test.md",
+  "content": "# Sandbox Test\nSandbox write works!"
+}
+
+### 5. List workspace files
+GET {{baseUrl}}/api/workspace/files
