@@ -1,4 +1,4 @@
 <Solution>
-  <Project Path="AgentGate.Api/AgentGate.Api.csproj" />
   <Project Path="AgentGate.Tests/AgentGate.Tests.csproj" />
+  <Project Path="AgentGate.Api/AgentGate.Api.csproj" />
 </Solution>
