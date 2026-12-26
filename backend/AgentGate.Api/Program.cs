@@ -15,7 +15,24 @@ builder.Services.AddSingleton<WorkspaceSandboxService>();
 // 注册 ApprovalEventBus 为单例服务
 builder.Services.AddSingleton<ApprovalEventBus>();
 
+
+// 在 var app = builder.Build(); 之前
+const string FrontendCorsPolicy = "FrontendDev";
+
+builder.Services.AddCors(options =>
+{
+  options.AddPolicy(FrontendCorsPolicy, policy =>
+  {
+    policy.WithOrigins("http://localhost:5173")
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+  });
+});
+
+
 var app = builder.Build();
+
+app.UseCors(FrontendCorsPolicy);
 
 // 启动时自动创建 SQLite 数据库和表结构
 using (var scope = app.Services.CreateScope())
@@ -108,7 +125,8 @@ app.MapPost("/api/sessions/{sessionId:guid}/approvals", async (
 app.MapPost("/api/approvals/{id:guid}/decision", async (
     Guid id,
     ApprovalDecisionRequest req,
-    AgentGateDbContext db) =>
+    AgentGateDbContext db,
+    ApprovalEventBus eventBus) =>
 {
   var approval = await db.ApprovalRequests.FindAsync(id);
   if (approval is null)
@@ -138,8 +156,18 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
   approval.DecidedAtUtc = DateTime.UtcNow;
   await db.SaveChangesAsync();
 
+  eventBus.Publish(new ApprovalEvent(
+      Type: "approval.decided",
+      SessionId: approval.SessionId,
+      ApprovalId: approval.Id,
+      Status: approval.Status,
+      TargetRelativePath: approval.TargetRelativePath,
+      TimestampUtc: DateTime.UtcNow
+  ));
+
   return Results.Ok(approval);
 });
+
 
 // SSE：订阅指定会话的实时审批事件
 app.MapGet("/api/sessions/{sessionId:guid}/events", async (
