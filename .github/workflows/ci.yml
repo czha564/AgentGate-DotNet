@@ -1,0 +1,32 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [ main, "test/**", "feat/**" ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore backend/AgentGate.slnx
+
+      - name: Build solution
+        run: dotnet build backend/AgentGate.slnx --no-restore --configuration Release
+
+      - name: Run tests with coverage
+        run: dotnet test backend/AgentGate.slnx --no-build --configuration Release --collect:"XPlat Code Coverage"

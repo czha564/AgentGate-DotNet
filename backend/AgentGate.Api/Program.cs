@@ -222,3 +222,4 @@ record ApprovalDecisionRequest(
     string Decision // "Approve" 或 "Reject"
 );
 
+public partial class Program { }
