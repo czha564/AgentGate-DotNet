@@ -117,7 +117,8 @@ public class ApprovalApiIntegrationTests : IClassFixture<IsolatedApiFactory>
     var second = await _client.PostAsJsonAsync(
         $"/api/approvals/{approval.Id}/decision",
         new { decision = "Reject" });
-    Assert.Equal(HttpStatusCode.BadRequest, second.StatusCode);
+    Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+
   }
 
   // 6. 非法 decision 值 -> 400
