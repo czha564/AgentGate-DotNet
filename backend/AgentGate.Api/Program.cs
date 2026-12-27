@@ -59,9 +59,21 @@ app.MapGet("/api/workspace/files", (WorkspaceSandboxService sandbox) =>
 
 app.MapPost("/api/workspace/write", async (WriteFileRequest req, WorkspaceSandboxService sandbox) =>
 {
-  await sandbox.WriteTextAsync(req.RelativePath, req.Content);
-  return Results.Ok(new { saved = req.RelativePath });
+  try
+  {
+    await sandbox.WriteTextAsync(req.RelativePath, req.Content);
+    return Results.Ok(new { saved = req.RelativePath });
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
 });
+
 
 
 //3 APIs in approval workflow
@@ -128,45 +140,55 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
     AgentGateDbContext db,
     ApprovalEventBus eventBus) =>
 {
-  var approval = await db.ApprovalRequests.FindAsync(id);
-  if (approval is null)
-  {
-    return Results.NotFound(new { error = "Approval request not found" });
-  }
-
-  if (approval.Status != "Pending")
-  {
-    return Results.BadRequest(new { error = $"Already decided: {approval.Status}" });
-  }
-
   var normalized = req.Decision.Trim();
+  string newStatus;
   if (normalized.Equals("Approve", StringComparison.OrdinalIgnoreCase))
   {
-    approval.Status = "Approved";
+    newStatus = "Approved";
   }
   else if (normalized.Equals("Reject", StringComparison.OrdinalIgnoreCase))
   {
-    approval.Status = "Rejected";
+    newStatus = "Rejected";
   }
   else
   {
     return Results.BadRequest(new { error = "Decision must be 'Approve' or 'Reject'" });
   }
 
-  approval.DecidedAtUtc = DateTime.UtcNow;
-  await db.SaveChangesAsync();
+  var decidedAt = DateTime.UtcNow;
+
+  // 原子条件更新：只有当 Id 匹配且 Status 仍为 Pending 时才会更新成功
+  var affectedRows = await db.ApprovalRequests
+      .Where(a => a.Id == id && a.Status == "Pending")
+      .ExecuteUpdateAsync(setters => setters
+          .SetProperty(a => a.Status, newStatus)
+          .SetProperty(a => a.DecidedAtUtc, decidedAt));
+
+  if (affectedRows == 0)
+  {
+    var existing = await db.ApprovalRequests.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+    if (existing is null)
+    {
+      return Results.NotFound(new { error = "Approval request not found" });
+    }
+
+    return Results.Conflict(new { error = $"Already decided: {existing.Status}" });
+  }
+
+  var updated = await db.ApprovalRequests.AsNoTracking().FirstAsync(a => a.Id == id);
 
   eventBus.Publish(new ApprovalEvent(
       Type: "approval.decided",
-      SessionId: approval.SessionId,
-      ApprovalId: approval.Id,
-      Status: approval.Status,
-      TargetRelativePath: approval.TargetRelativePath,
-      TimestampUtc: DateTime.UtcNow
+      SessionId: updated.SessionId,
+      ApprovalId: updated.Id,
+      Status: updated.Status,
+      TargetRelativePath: updated.TargetRelativePath,
+      TimestampUtc: decidedAt
   ));
 
-  return Results.Ok(approval);
+  return Results.Ok(updated);
 });
+
 
 
 // SSE：订阅指定会话的实时审批事件
