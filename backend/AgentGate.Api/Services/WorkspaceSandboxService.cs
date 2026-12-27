@@ -20,10 +20,13 @@ public class WorkspaceSandboxService
     if (string.IsNullOrWhiteSpace(relativePath))
       throw new ArgumentException("文件路径不能为空。", nameof(relativePath));
 
-    if (Path.IsPathRooted(relativePath))
+    // 统一将 Windows 反斜杠转为 /，保证 Linux/Windows 下路径安全校验一致
+    var normalizedPath = relativePath.Replace('\\', '/');
+
+    if (Path.IsPathRooted(normalizedPath))
       throw new UnauthorizedAccessException("不允许使用绝对路径。");
 
-    var fullPath = Path.GetFullPath(Path.Combine(_rootPath, relativePath));
+    var fullPath = Path.GetFullPath(Path.Combine(_rootPath, normalizedPath));
     var rootWithSep = _rootPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
     if (!fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
