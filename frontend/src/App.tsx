@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   API_BASE,
-  createApproval,
   createSession,
   getApprovals,
   getSessions,
+  proposeEdit,
+  saveWorkspaceFile,
   submitDecision,
   type AgentSession,
   type ApprovalRequest,
@@ -19,11 +20,24 @@ export default function App() {
   const [events, setEvents] = useState<ApprovalSseEvent[]>([]);
   const [sseStatus, setSseStatus] = useState<"disconnected" | "connected" | "error">("disconnected");
   const [error, setError] = useState<string>("");
+  const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
-  const [targetPath, setTargetPath] = useState("notes/demo.txt");
-  const [proposedContent, setProposedContent] = useState("Hello from AgentGate MVP!");
-  const [reason, setReason] = useState("Test approval workflow from React frontend");
+  // Workspace file upload state
+  const [targetPath, setTargetPath] = useState("notes/demo.md");
+  const [fileContent, setFileContent] = useState(
+    "# AgentGate Test\nThis is a draft note. Please polish the wording and add a short checklist."
+  );
+
+  const [sessionTitle, setSessionTitle] = useState<string>("");
+  const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
+  const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
+
+
+  // Gemini instruction state
+  const [instruction, setInstruction] = useState(
+    "Update this note to include a 3-item deployment checklist and a short sign-off line at the end."
+  );
 
   async function refreshApprovals() {
     const list = await getApprovals();
@@ -66,7 +80,7 @@ export default function App() {
       try {
         const data = JSON.parse(e.data) as ApprovalSseEvent;
         setEvents((prev) => [data, ...prev].slice(0, 10));
-        refreshApprovals().catch(() => {});
+        refreshApprovals().catch(() => { });
       } catch {
         // ignore malformed event payload
       }
@@ -86,13 +100,17 @@ export default function App() {
     };
   }, [activeSessionId]);
 
-  async function handleCreateSession() {
+  async function handleCreateSession(e?: FormEvent) {
+    e?.preventDefault();
     setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const session = await createSession();
+      const session = await createSession(sessionTitle);
       setSessions((prev) => [session, ...prev]);
       setActiveSessionId(session.id);
+      setSessionTitle("");
+      setIsCreatingSession(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create session");
     } finally {
@@ -100,23 +118,74 @@ export default function App() {
     }
   }
 
-  async function handleCreateApproval(e: FormEvent) {
+  function handleCancelCreateSession() {
+    setIsCreatingSession(false);
+    setSessionTitle("");
+  }
+
+  async function handleFilePick(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError("");
+    setNotice("");
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setPickedFile(null);
+        setFileContent("");
+        setError(`"${file.name}" is empty (0 characters read). Please check that the file is saved on disk.`);
+        return;
+      }
+      setFileContent(text);
+      setPickedFile({ name: file.name, size: file.size });
+      setTargetPath(`notes/${file.name}`);
+      setNotice(`Ready to upload: ${file.name} (${file.size} bytes).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to read file");
+    }
+  }
+
+  async function handleSaveFile(e: FormEvent) {
+    e.preventDefault();
+    if (!fileContent.trim()) {
+      setError("Please pick a non-empty file before saving to workspace.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setLoading(true);
+    try {
+      const result = await saveWorkspaceFile({
+        relativePath: targetPath,
+        content: fileContent,
+      });
+      setNotice(`Saved to workspace: ${result.saved}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save workspace file");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+
+  async function handleProposeEdit(e: FormEvent) {
     e.preventDefault();
     if (!activeSessionId) {
       setError("Please create or select a session first.");
       return;
     }
     setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const created = await createApproval(activeSessionId, {
+      const created = await proposeEdit(activeSessionId, {
         targetRelativePath: targetPath,
-        proposedContent,
-        reason,
+        instruction,
       });
       setApprovals((prev) => [created, ...prev]);
+      setNotice(`Gemini proposal created for ${created.targetRelativePath} (Pending approval).`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create approval");
+      setError(err instanceof Error ? err.message : "Failed to propose edit");
     } finally {
       setLoading(false);
     }
@@ -124,9 +193,15 @@ export default function App() {
 
   async function handleDecision(id: string, decision: "Approve" | "Reject") {
     setError("");
+    setNotice("");
     try {
       const updated = await submitDecision(id, decision);
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setNotice(
+        decision === "Approve"
+          ? `Approved & written to ${updated.targetRelativePath}.`
+          : `Rejected proposal for ${updated.targetRelativePath}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit decision");
     }
@@ -140,8 +215,8 @@ export default function App() {
     <div className="app-shell">
       <header className="app-header">
         <div>
-          <h1 className="app-title">AgentGate MVP</h1>
-          <p className="app-subtitle">Human-in-the-loop approval dashboard</p>
+          <h1 className="app-title">AgentGate</h1>
+          <p className="app-subtitle">Human-in-the-loop AI workspace</p>
         </div>
         <span className={`sse-badge sse-${sseStatus}`}>
           SSE: {sseStatus}
@@ -149,22 +224,65 @@ export default function App() {
       </header>
 
       {error && <div className="error-banner">{error}</div>}
+      {notice && (
+        <div
+          className="error-banner"
+          style={{ background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }}
+        >
+          {notice}
+        </div>
+      )}
 
       <main className="main-grid">
         <section className="card">
           <div className="card-header">
             <h2>1. Sessions</h2>
-            <button
-              className="btn btn-primary"
-              onClick={handleCreateSession}
-              disabled={loading}
-            >
-              + New Session
-            </button>
+            {!isCreatingSession && (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={loading}
+                onClick={() => setIsCreatingSession(true)}
+              >
+                + New Session
+              </button>
+            )}
           </div>
 
+          {isCreatingSession && (
+            <form className="session-create-form" onSubmit={handleCreateSession}>
+              <input
+                className="text-input"
+                type="text"
+                placeholder="Enter session title..."
+                value={sessionTitle}
+                onChange={(e) => setSessionTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    handleCancelCreateSession();
+                  }
+                }}
+                autoFocus
+              />
+              <div className="session-create-actions">
+                <button className="btn btn-primary" type="submit" disabled={loading}>
+                  {loading ? "Saving..." : "Save"}
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={loading}
+                  onClick={handleCancelCreateSession}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+
           {sessions.length === 0 ? (
-            <p className="empty-text">No sessions yet. Click “+ New Session” to start.</p>
+            <p className="empty-text">No sessions yet. Click &quot;+ New Session&quot; to start.</p>
           ) : (
             <ul className="session-list">
               {sessions.map((s) => (
@@ -184,8 +302,28 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>2. Simulate Approval Request</h2>
-          <form className="approval-form" onSubmit={handleCreateApproval}>
+          <h2>2. Upload / Save Workspace File</h2>
+          <form className="approval-form" onSubmit={handleSaveFile}>
+            <label className="field">
+              <span>Pick a local file (.md / .txt)</span>
+              <input type="file" accept=".md,.txt,.json,.csv" onChange={handleFilePick} />
+            </label>
+
+            {pickedFile && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  fontSize: "13px",
+                  color: "#334155",
+                }}
+              >
+                Selected: <strong>{pickedFile.name}</strong> ({pickedFile.size} bytes)
+              </div>
+            )}
+
             <label className="field">
               <span>Target Relative Path</span>
               <input
@@ -196,22 +334,22 @@ export default function App() {
               />
             </label>
 
+            <button type="submit" className="btn btn-secondary" disabled={loading || !pickedFile}>
+              Save to Workspace
+            </button>
+          </form>
+
+
+          <div className="divider" />
+
+          <h2>3. Ask Gemini to Propose Edit</h2>
+          <form className="approval-form" onSubmit={handleProposeEdit}>
             <label className="field">
-              <span>Proposed Content</span>
+              <span>Instruction</span>
               <textarea
                 rows={3}
-                value={proposedContent}
-                onChange={(e) => setProposedContent(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="field">
-              <span>Reason</span>
-              <input
-                type="text"
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
                 required
               />
             </label>
@@ -221,14 +359,14 @@ export default function App() {
               className="btn btn-primary"
               disabled={loading || !activeSessionId}
             >
-              Create Approval Request
+              {loading ? "Working..." : "Run Gemini & Request Approval"}
             </button>
           </form>
         </section>
 
         <section className="card">
           <div className="card-header">
-            <h2>3. Approvals ({visibleApprovals.length})</h2>
+            <h2>4. Approvals ({visibleApprovals.length})</h2>
             <button className="btn btn-secondary" onClick={() => refreshApprovals()}>
               Refresh
             </button>
@@ -271,7 +409,7 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>4. Live SSE Events</h2>
+          <h2>5. Live SSE Events</h2>
           {events.length === 0 ? (
             <p className="empty-text">Waiting for real-time events...</p>
           ) : (

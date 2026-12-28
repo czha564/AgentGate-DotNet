@@ -104,6 +104,36 @@
   margin: 8px 0 0;
 }
 
+.session-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.session-create-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.text-input {
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.9rem;
+  background: #ffffff;
+}
+
+.text-input:focus {
+  outline: 2px solid #93c5fd;
+  border-color: #2563eb;
+}
+
 .session-list {
   list-style: none;
   padding: 0;

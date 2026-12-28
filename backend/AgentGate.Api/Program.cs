@@ -51,11 +51,20 @@ using (var scope = app.Services.CreateScope())
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "AgentGate.Api" }));
 
-app.MapPost("/api/sessions", async (AgentGateDbContext db) =>
+app.MapPost("/api/sessions", async (CreateSessionRequest? req, AgentGateDbContext db) =>
 {
-  var session = new AgentSession { Title = "Day 1 Test Session" };
+  var title = string.IsNullOrWhiteSpace(req?.Title)
+      ? $"Session {DateTime.UtcNow:MM-dd HH:mm}"
+      : req.Title.Trim();
+
+  var session = new AgentSession
+  {
+    Title = title
+  };
+
   db.Sessions.Add(session);
   await db.SaveChangesAsync();
+
   return Results.Created($"/api/sessions/{session.Id}", session);
 });
 
@@ -345,6 +354,9 @@ record AgentProposeEditRequest(
     string TargetRelativePath,
     string Instruction
 );
+
+record CreateSessionRequest(string? Title);
+
 
 public partial class Program { }
 
