@@ -1,0 +1,46 @@
+@baseUrl = http://localhost:5034
+
+### 1. Create a sample document in workspace
+POST {{baseUrl}}/api/workspace/write
+Content-Type: application/json
+
+{
+  "relativePath": "notes/demo.md",
+  "content": "# AgentGate Test\nThis is a draft note. Please polish the wording and add a short checklist."
+}
+
+### 2. Create a new session
+# @name createSession
+POST {{baseUrl}}/api/sessions
+
+###
+@sessionId = {{createSession.response.body.id}}
+
+### 3. Propose edit via real Gemini API (creates Pending approval)
+# @name proposeEdit
+POST {{baseUrl}}/api/sessions/{{sessionId}}/agent/propose-edit
+Content-Type: application/json
+
+{
+  "targetRelativePath": "notes/demo.md",
+  "instruction": "Update this note to include a 3-item deployment checklist and a short sign-off line at the end."
+}
+
+###
+@approvalId = {{proposeEdit.response.body.id}}
+
+### 4. Approve the request (automatically writes updated content to disk)
+POST {{baseUrl}}/api/approvals/{{approvalId}}/decision
+Content-Type: application/json
+
+{
+  "decision": "Approve"
+}
+
+### 5. Verify duplicate decision returns 409 Conflict
+POST {{baseUrl}}/api/approvals/{{approvalId}}/decision
+Content-Type: application/json
+
+{
+  "decision": "Approve"
+}
