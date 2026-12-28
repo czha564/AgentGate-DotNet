@@ -16,6 +16,14 @@ builder.Services.AddSingleton<WorkspaceSandboxService>();
 builder.Services.AddSingleton<ApprovalEventBus>();
 
 
+// 注册 ApprovalEventBus 为单例服务
+builder.Services.AddSingleton<ApprovalEventBus>();
+
+// 注册 Gemini LLM 客户端
+builder.Services.AddHttpClient<IAgentLlmClient, GeminiLlmClient>();
+
+
+
 // 在 var app = builder.Build(); 之前
 const string FrontendCorsPolicy = "FrontendDev";
 
@@ -138,6 +146,7 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
     Guid id,
     ApprovalDecisionRequest req,
     AgentGateDbContext db,
+    WorkspaceSandboxService sandbox,
     ApprovalEventBus eventBus) =>
 {
   var normalized = req.Decision.Trim();
@@ -176,6 +185,26 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
   }
 
   var updated = await db.ApprovalRequests.AsNoTracking().FirstAsync(a => a.Id == id);
+
+
+  if (updated.Status == "Approved")
+  {
+    try
+    {
+      await sandbox.WriteTextAsync(updated.TargetRelativePath, updated.ProposedContent);
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+      return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+    }
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+    {
+      return Results.BadRequest(new { error = ex.Message });
+    }
+  }
+
+
+
 
   eventBus.Publish(new ApprovalEvent(
       Type: "approval.decided",
@@ -229,6 +258,72 @@ app.MapGet("/api/sessions/{sessionId:guid}/events", async (
 });
 
 
+// Agent 读取工作区真实文档，调用 Gemini 生成修改建议并写入 Pending 审批
+app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
+    Guid sessionId,
+    AgentProposeEditRequest req,
+    AgentGateDbContext db,
+    WorkspaceSandboxService sandbox,
+    IAgentLlmClient llm,
+    ApprovalEventBus eventBus,
+    CancellationToken ct) =>
+{
+  var sessionExists = await db.Sessions.AnyAsync(s => s.Id == sessionId, ct);
+  if (!sessionExists)
+  {
+    return Results.NotFound(new { error = "Session not found" });
+  }
+
+  string currentContent;
+  try
+  {
+    currentContent = await sandbox.ReadTextAsync(req.TargetRelativePath);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (FileNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+
+  var proposedContent = await llm.ProposeDocumentEditAsync(
+      req.TargetRelativePath,
+      currentContent,
+      req.Instruction,
+      ct);
+
+  var approval = new ApprovalRequest
+  {
+    SessionId = sessionId,
+    TargetRelativePath = req.TargetRelativePath,
+    ProposedContent = proposedContent,
+    Reason = req.Instruction,
+    Status = "Pending"
+  };
+
+  db.ApprovalRequests.Add(approval);
+  await db.SaveChangesAsync(ct);
+
+  eventBus.Publish(new ApprovalEvent(
+      Type: "approval.created",
+      SessionId: approval.SessionId,
+      ApprovalId: approval.Id,
+      Status: approval.Status,
+      TargetRelativePath: approval.TargetRelativePath,
+      TimestampUtc: DateTime.UtcNow
+  ));
+
+  return Results.Created($"/api/approvals/{approval.Id}", approval);
+});
+
+
+
 
 app.Run();
 
@@ -240,8 +335,18 @@ record CreateApprovalRequest(
     string Reason
 );
 
+
+
 record ApprovalDecisionRequest(
     string Decision // "Approve" 或 "Reject"
 );
+
+record AgentProposeEditRequest(
+    string TargetRelativePath,
+    string Instruction
+);
+
+public partial class Program { }
+
 
 public partial class Program { }
