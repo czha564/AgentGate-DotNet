@@ -112,6 +112,23 @@ app.MapPost("/api/workspace/write", async (WriteFileRequest req, WorkspaceSandbo
   }
 });
 
+app.MapGet("/api/workspace/browse", (string? subPath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    var result = sandbox.Browse(subPath);
+    return Results.Ok(result);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (DirectoryNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+});
+
 
 
 //3 APIs in approval workflow
