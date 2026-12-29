@@ -131,3 +131,27 @@ export async function submitDecision(
   });
   return handleResponse<ApprovalRequest>(res);
 }
+
+export interface WorkspaceBrowseEntry {
+  name: string;
+  relativePath: string;
+  isDirectory: boolean;
+  sizeBytes?: number | null;
+}
+
+export interface WorkspaceBrowseResult {
+  rootDisplay: string;
+  currentPath: string;
+  parentPath: string | null;
+  entries: WorkspaceBrowseEntry[];
+}
+
+export async function browseWorkspace(subPath = ""): Promise<WorkspaceBrowseResult> {
+  const query = subPath ? `?subPath=${encodeURIComponent(subPath)}` : "";
+  const res = await fetch(`${API_BASE}/api/workspace/browse${query}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error ?? "Failed to browse workspace");
+  }
+  return data as WorkspaceBrowseResult;
+}

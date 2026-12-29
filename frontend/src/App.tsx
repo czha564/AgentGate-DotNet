@@ -1,17 +1,16 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   API_BASE,
+  browseWorkspace,
   createSession,
-  deleteWorkspaceFile,
   getApprovals,
   getSessions,
-  getWorkspaceFiles,
   proposeEdit,
-  saveWorkspaceFile,
   submitDecision,
   type AgentSession,
   type ApprovalRequest,
   type ApprovalSseEvent,
+  type WorkspaceBrowseResult,
 } from "./api";
 import "./App.css";
 
@@ -25,16 +24,16 @@ export default function App() {
   const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Workspace file upload state
-  const [targetPath, setTargetPath] = useState("notes/demo.md");
-  const [fileContent, setFileContent] = useState(
-    "# AgentGate Test\nThis is a draft note. Please polish the wording and add a short checklist."
-  );
+  // Workspace file browser state
+  const [targetPath, setTargetPath] = useState("");
+  const [isBrowserOpen, setIsBrowserOpen] = useState(false);
+  const [browseData, setBrowseData] = useState<WorkspaceBrowseResult | null>(null);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
 
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
-  const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
 
 
   // Gemini instruction state
@@ -47,22 +46,15 @@ export default function App() {
     setApprovals(list);
   }
 
-  async function refreshWorkspaceFiles() {
-    const files = await getWorkspaceFiles();
-    setWorkspaceFiles(files);
-  }
-
   useEffect(() => {
     async function loadInitial() {
       try {
-        const [sessionList, approvalList, fileList] = await Promise.all([
+        const [sessionList, approvalList] = await Promise.all([
           getSessions(),
           getApprovals(),
-          getWorkspaceFiles(),
         ]);
         setSessions(sessionList);
         setApprovals(approvalList);
-        setWorkspaceFiles(fileList);
         if (sessionList.length > 0) {
           setActiveSessionId(sessionList[0].id);
         }
@@ -133,63 +125,48 @@ export default function App() {
     setSessionTitle("");
   }
 
-  async function handleFilePick(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError("");
-    setNotice("");
+  async function loadBrowsePath(subPath = "") {
+    setBrowseLoading(true);
+    setBrowseError("");
     try {
-      const text = await file.text();
-      if (!text.trim()) {
-        setPickedFile(null);
-        setFileContent("");
-        setError(`"${file.name}" is empty (0 characters read). Please check that the file is saved on disk.`);
-        return;
-      }
-      setFileContent(text);
-      setPickedFile({ name: file.name, size: file.size });
-      setTargetPath(`notes/${file.name}`);
-      setNotice(`Ready to upload: ${file.name} (${file.size} bytes).`);
+      const result = await browseWorkspace(subPath);
+      setBrowseData(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to read file");
+      setBrowseError(err instanceof Error ? err.message : "Failed to browse directory");
+    } finally {
+      setBrowseLoading(false);
     }
   }
 
-  async function handleSaveFile(e: FormEvent) {
-    e.preventDefault();
-    if (!fileContent.trim()) {
-      setError("Please pick a non-empty file before saving to workspace.");
-      return;
-    }
-    setError("");
-    setNotice("");
-    setLoading(true);
-    try {
-      const result = await saveWorkspaceFile({
-        relativePath: targetPath,
-        content: fileContent,
-      });
-      await refreshWorkspaceFiles();
-      setNotice(`Saved to workspace: ${result.saved}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save workspace file");
-    } finally {
-      setLoading(false);
-    }
+  function handleOpenBrowser() {
+    setIsBrowserOpen(true);
+    loadBrowsePath("");
   }
 
-  async function handleDeleteWorkspaceFile(filePath: string) {
+  function handleSelectBrowsedFile(relativePath: string) {
+    setSelectedFiles((prev) =>
+      prev.includes(relativePath) ? prev : [...prev, relativePath]
+    );
+
+    const root = browseData?.rootDisplay ?? "";
+    const lastSlash = relativePath.lastIndexOf("/");
+    const parentDir = lastSlash >= 0 ? relativePath.slice(0, lastSlash) : "";
+    const fullDir = parentDir
+      ? `${root}\\${parentDir.replaceAll("/", "\\")}`
+      : root;
+
+    setTargetPath(fullDir);
+
+    setIsBrowserOpen(false);
     setError("");
-    setNotice("");
-    setLoading(true);
-    try {
-      const result = await deleteWorkspaceFile(filePath);
-      setWorkspaceFiles((prev) => prev.filter((f) => f !== filePath));
-      setNotice(`Deleted from workspace: ${result.deleted}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete workspace file");
-    } finally {
-      setLoading(false);
+    setNotice(`Added to selection: ${relativePath}`);
+  }
+
+
+  function handleRemoveSelectedFile(filePath: string) {
+    setSelectedFiles((prev) => prev.filter((f) => f !== filePath));
+    if (targetPath === filePath) {
+      setTargetPath("");
     }
   }
 
@@ -223,9 +200,6 @@ export default function App() {
     try {
       const updated = await submitDecision(id, decision);
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-      if (decision === "Approve") {
-        refreshWorkspaceFiles().catch(() => { });
-      }
       setNotice(
         decision === "Approve"
           ? `Approved & written to ${updated.targetRelativePath}.`
@@ -331,30 +305,19 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>2. Upload / Save Workspace File</h2>
-          <form className="approval-form" onSubmit={handleSaveFile}>
-            <label className="field">
-              <span>Pick a local file (.md / .txt)</span>
-              <input type="file" accept=".md,.txt,.json,.csv" onChange={handleFilePick} />
-            </label>
-
-            {pickedFile && (
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: "6px",
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                  fontSize: "13px",
-                  color: "#334155",
-                }}
-              >
-                Selected: <strong>{pickedFile.name}</strong> ({pickedFile.size} bytes)
-              </div>
-            )}
+          <h2>2. Select Workspace File</h2>
+          <div className="approval-form">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleOpenBrowser}
+              disabled={loading}
+            >
+              Browse Workspace Files
+            </button>
 
             <label className="field">
-              <span>Target Relative Path</span>
+              <span>Target Path</span>
               <input
                 type="text"
                 value={targetPath}
@@ -362,40 +325,38 @@ export default function App() {
                 required
               />
             </label>
-
-            <button type="submit" className="btn btn-secondary" disabled={loading || !pickedFile}>
-              Save to Workspace
-            </button>
-          </form>
+          </div>
 
           <div className="workspace-files-box">
             <div className="workspace-files-header">
-              <span>Uploaded Files ({workspaceFiles.length})</span>
+              <span>Selected Files ({selectedFiles.length})</span>
             </div>
-            {workspaceFiles.length === 0 ? (
-              <p className="empty-text">No files uploaded yet.</p>
+            {selectedFiles.length === 0 ? (
+              <p className="empty-text">No files selected yet. Click &quot;Browse Workspace Files&quot; above.</p>
             ) : (
               <ul className="workspace-files-list">
-                {workspaceFiles.map((filePath) => (
-                  <li key={filePath} className="workspace-file-row">
-                    <button
-                      type="button"
-                      className={`workspace-file-item ${filePath === targetPath ? "active" : ""}`}
-                      onClick={() => setTargetPath(filePath)}
-                      title="Click to select as Target Relative Path"
-                    >
-                      {filePath}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn workspace-file-delete"
-                      disabled={loading}
-                      onClick={() => handleDeleteWorkspaceFile(filePath)}
-                    >
-                      Delete
-                    </button>
-                  </li>
-                ))}
+                {selectedFiles.map((filePath) => {
+                  const fileName = filePath.split("/").pop() ?? filePath;
+                  return (
+                    <li key={filePath} className="workspace-file-row">
+                      <button
+                        type="button"
+                        className={`workspace-file-item ${filePath === targetPath ? "active" : ""}`}
+                        onClick={() => setTargetPath(filePath)}
+                        title={filePath}
+                      >
+                        {fileName}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn workspace-file-delete"
+                        onClick={() => handleRemoveSelectedFile(filePath)}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -485,6 +446,81 @@ export default function App() {
           )}
         </section>
       </main>
+
+      {isBrowserOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setIsBrowserOpen(false)}
+        >
+          <div
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header">
+              <h3>Browse Workspace</h3>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setIsBrowserOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            {browseData && (
+              <div className="browser-path-bar">
+                <span className="browser-path-text">
+                  {browseData.rootDisplay}
+                  {browseData.currentPath ? `\\${browseData.currentPath.replaceAll("/", "\\")}` : ""}
+                </span>
+                {browseData.parentPath !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => loadBrowsePath(browseData.parentPath ?? "")}
+                  >
+                    ↑ Up
+                  </button>
+                )}
+              </div>
+            )}
+
+            {browseError && <div className="error-banner">{browseError}</div>}
+
+            {browseLoading ? (
+              <p className="empty-text">Loading...</p>
+            ) : browseData && browseData.entries.length === 0 ? (
+              <p className="empty-text">This folder has no subfolders or .md / .txt / .csv files.</p>
+            ) : (
+              <ul className="browser-list">
+                {browseData?.entries.map((entry) => (
+                  <li key={entry.relativePath}>
+                    <button
+                      type="button"
+                      className={`browser-item ${entry.isDirectory ? "is-dir" : "is-file"}`}
+                      onClick={() => {
+                        if (entry.isDirectory) {
+                          loadBrowsePath(entry.relativePath);
+                        } else {
+                          handleSelectBrowsedFile(entry.relativePath);
+                        }
+                      }}
+                    >
+                      <span>
+                        {entry.isDirectory ? "📁 " : "📄 "}
+                        {entry.name}
+                      </span>
+                      {!entry.isDirectory && entry.sizeBytes != null && (
+                        <span className="browser-size">{entry.sizeBytes} B</span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -43,17 +43,19 @@ public class WorkspaceSandboxService
 
   public string RootPath => _rootPath;
 
-  public string ResolveSafePath(string relativePath)
+  public string ResolveSafePath(string pathInput)
   {
-    if (string.IsNullOrWhiteSpace(relativePath))
-      throw new ArgumentException("文件路径不能为空。", nameof(relativePath));
+    if (string.IsNullOrWhiteSpace(pathInput))
+      throw new ArgumentException("文件路径不能为空。", nameof(pathInput));
 
-    var normalizedPath = relativePath.Replace('\\', '/');
+    var normalizedPath = pathInput.Replace('\\', '/');
 
-    if (Path.IsPathRooted(normalizedPath))
-      throw new UnauthorizedAccessException("不允许使用绝对路径。");
+    // 绝对路径直接标准化，相对路径拼接到根目录后再标准化
+    var candidatePath = Path.IsPathRooted(pathInput)
+        ? pathInput
+        : Path.Combine(_rootPath, normalizedPath);
 
-    var fullPath = Path.GetFullPath(Path.Combine(_rootPath, normalizedPath));
+    var fullPath = Path.GetFullPath(candidatePath);
 
     if (!fullPath.StartsWith(_rootWithSep, StringComparison.OrdinalIgnoreCase))
       throw new UnauthorizedAccessException("禁止访问工作区以外的路径。");
@@ -65,17 +67,18 @@ public class WorkspaceSandboxService
     return fullPath;
   }
 
-  public string ResolveSafeDirectory(string? relativeSubPath)
+  public string ResolveSafeDirectory(string? subPath)
   {
-    if (string.IsNullOrWhiteSpace(relativeSubPath) || relativeSubPath.Trim() == ".")
+    if (string.IsNullOrWhiteSpace(subPath))
       return _rootPath;
 
-    var normalizedPath = relativeSubPath.Replace('\\', '/').TrimStart('/');
+    var normalizedPath = subPath.Replace('\\', '/');
 
-    if (Path.IsPathRooted(normalizedPath))
-      throw new UnauthorizedAccessException("不允许使用绝对路径。");
+    var candidatePath = Path.IsPathRooted(subPath)
+        ? subPath
+        : Path.Combine(_rootPath, normalizedPath.TrimStart('/'));
 
-    var fullPath = Path.GetFullPath(Path.Combine(_rootPath, normalizedPath));
+    var fullPath = Path.GetFullPath(candidatePath);
 
     var isRoot = string.Equals(
         fullPath.TrimEnd(Path.DirectorySeparatorChar),
