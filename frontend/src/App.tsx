@@ -1,14 +1,16 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   API_BASE,
-  createApproval,
+  browseWorkspace,
   createSession,
   getApprovals,
   getSessions,
+  proposeEdit,
   submitDecision,
   type AgentSession,
   type ApprovalRequest,
   type ApprovalSseEvent,
+  type WorkspaceBrowseResult,
 } from "./api";
 import "./App.css";
 
@@ -19,11 +21,25 @@ export default function App() {
   const [events, setEvents] = useState<ApprovalSseEvent[]>([]);
   const [sseStatus, setSseStatus] = useState<"disconnected" | "connected" | "error">("disconnected");
   const [error, setError] = useState<string>("");
+  const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
-  const [targetPath, setTargetPath] = useState("notes/demo.txt");
-  const [proposedContent, setProposedContent] = useState("Hello from AgentGate MVP!");
-  const [reason, setReason] = useState("Test approval workflow from React frontend");
+  // Workspace file browser state
+  const [targetPath, setTargetPath] = useState("");
+  const [isBrowserOpen, setIsBrowserOpen] = useState(false);
+  const [browseData, setBrowseData] = useState<WorkspaceBrowseResult | null>(null);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+
+  const [sessionTitle, setSessionTitle] = useState<string>("");
+  const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
+
+
+  // Gemini instruction state
+  const [instruction, setInstruction] = useState(
+    "Update this note to include a 3-item deployment checklist and a short sign-off line at the end."
+  );
 
   async function refreshApprovals() {
     const list = await getApprovals();
@@ -66,7 +82,7 @@ export default function App() {
       try {
         const data = JSON.parse(e.data) as ApprovalSseEvent;
         setEvents((prev) => [data, ...prev].slice(0, 10));
-        refreshApprovals().catch(() => {});
+        refreshApprovals().catch(() => { });
       } catch {
         // ignore malformed event payload
       }
@@ -86,13 +102,17 @@ export default function App() {
     };
   }, [activeSessionId]);
 
-  async function handleCreateSession() {
+  async function handleCreateSession(e?: FormEvent) {
+    e?.preventDefault();
     setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const session = await createSession();
+      const session = await createSession(sessionTitle);
       setSessions((prev) => [session, ...prev]);
       setActiveSessionId(session.id);
+      setSessionTitle("");
+      setIsCreatingSession(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create session");
     } finally {
@@ -100,23 +120,75 @@ export default function App() {
     }
   }
 
-  async function handleCreateApproval(e: FormEvent) {
+  function handleCancelCreateSession() {
+    setIsCreatingSession(false);
+    setSessionTitle("");
+  }
+
+  async function loadBrowsePath(subPath = "") {
+    setBrowseLoading(true);
+    setBrowseError("");
+    try {
+      const result = await browseWorkspace(subPath);
+      setBrowseData(result);
+    } catch (err) {
+      setBrowseError(err instanceof Error ? err.message : "Failed to browse directory");
+    } finally {
+      setBrowseLoading(false);
+    }
+  }
+
+  function handleOpenBrowser() {
+    setIsBrowserOpen(true);
+    loadBrowsePath("");
+  }
+
+  function handleSelectBrowsedFile(relativePath: string) {
+    setSelectedFiles((prev) =>
+      prev.includes(relativePath) ? prev : [...prev, relativePath]
+    );
+
+    const root = browseData?.rootDisplay ?? "";
+    const lastSlash = relativePath.lastIndexOf("/");
+    const parentDir = lastSlash >= 0 ? relativePath.slice(0, lastSlash) : "";
+    const fullDir = parentDir
+      ? `${root}\\${parentDir.replaceAll("/", "\\")}`
+      : root;
+
+    setTargetPath(fullDir);
+
+    setIsBrowserOpen(false);
+    setError("");
+    setNotice(`Added to selection: ${relativePath}`);
+  }
+
+
+  function handleRemoveSelectedFile(filePath: string) {
+    setSelectedFiles((prev) => prev.filter((f) => f !== filePath));
+    if (targetPath === filePath) {
+      setTargetPath("");
+    }
+  }
+
+
+  async function handleProposeEdit(e: FormEvent) {
     e.preventDefault();
     if (!activeSessionId) {
       setError("Please create or select a session first.");
       return;
     }
     setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const created = await createApproval(activeSessionId, {
+      const created = await proposeEdit(activeSessionId, {
         targetRelativePath: targetPath,
-        proposedContent,
-        reason,
+        instruction,
       });
       setApprovals((prev) => [created, ...prev]);
+      setNotice(`Gemini proposal created for ${created.targetRelativePath} (Pending approval).`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create approval");
+      setError(err instanceof Error ? err.message : "Failed to propose edit");
     } finally {
       setLoading(false);
     }
@@ -124,9 +196,15 @@ export default function App() {
 
   async function handleDecision(id: string, decision: "Approve" | "Reject") {
     setError("");
+    setNotice("");
     try {
       const updated = await submitDecision(id, decision);
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setNotice(
+        decision === "Approve"
+          ? `Approved & written to ${updated.targetRelativePath}.`
+          : `Rejected proposal for ${updated.targetRelativePath}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit decision");
     }
@@ -140,8 +218,8 @@ export default function App() {
     <div className="app-shell">
       <header className="app-header">
         <div>
-          <h1 className="app-title">AgentGate MVP</h1>
-          <p className="app-subtitle">Human-in-the-loop approval dashboard</p>
+          <h1 className="app-title">AgentGate</h1>
+          <p className="app-subtitle">Human-in-the-loop AI workspace</p>
         </div>
         <span className={`sse-badge sse-${sseStatus}`}>
           SSE: {sseStatus}
@@ -149,22 +227,65 @@ export default function App() {
       </header>
 
       {error && <div className="error-banner">{error}</div>}
+      {notice && (
+        <div
+          className="error-banner"
+          style={{ background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }}
+        >
+          {notice}
+        </div>
+      )}
 
       <main className="main-grid">
         <section className="card">
           <div className="card-header">
             <h2>1. Sessions</h2>
-            <button
-              className="btn btn-primary"
-              onClick={handleCreateSession}
-              disabled={loading}
-            >
-              + New Session
-            </button>
+            {!isCreatingSession && (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={loading}
+                onClick={() => setIsCreatingSession(true)}
+              >
+                + New Session
+              </button>
+            )}
           </div>
 
+          {isCreatingSession && (
+            <form className="session-create-form" onSubmit={handleCreateSession}>
+              <input
+                className="text-input"
+                type="text"
+                placeholder="Enter session title..."
+                value={sessionTitle}
+                onChange={(e) => setSessionTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    handleCancelCreateSession();
+                  }
+                }}
+                autoFocus
+              />
+              <div className="session-create-actions">
+                <button className="btn btn-primary" type="submit" disabled={loading}>
+                  {loading ? "Saving..." : "Save"}
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={loading}
+                  onClick={handleCancelCreateSession}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+
           {sessions.length === 0 ? (
-            <p className="empty-text">No sessions yet. Click “+ New Session” to start.</p>
+            <p className="empty-text">No sessions yet. Click &quot;+ New Session&quot; to start.</p>
           ) : (
             <ul className="session-list">
               {sessions.map((s) => (
@@ -184,10 +305,19 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>2. Simulate Approval Request</h2>
-          <form className="approval-form" onSubmit={handleCreateApproval}>
+          <h2>2. Select Workspace File</h2>
+          <div className="approval-form">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleOpenBrowser}
+              disabled={loading}
+            >
+              Browse Workspace Files
+            </button>
+
             <label className="field">
-              <span>Target Relative Path</span>
+              <span>Target Path</span>
               <input
                 type="text"
                 value={targetPath}
@@ -195,23 +325,52 @@ export default function App() {
                 required
               />
             </label>
+          </div>
 
+          <div className="workspace-files-box">
+            <div className="workspace-files-header">
+              <span>Selected Files ({selectedFiles.length})</span>
+            </div>
+            {selectedFiles.length === 0 ? (
+              <p className="empty-text">No files selected yet. Click &quot;Browse Workspace Files&quot; above.</p>
+            ) : (
+              <ul className="workspace-files-list">
+                {selectedFiles.map((filePath) => {
+                  const fileName = filePath.split("/").pop() ?? filePath;
+                  return (
+                    <li key={filePath} className="workspace-file-row">
+                      <button
+                        type="button"
+                        className={`workspace-file-item ${filePath === targetPath ? "active" : ""}`}
+                        onClick={() => setTargetPath(filePath)}
+                        title={filePath}
+                      >
+                        {fileName}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn workspace-file-delete"
+                        onClick={() => handleRemoveSelectedFile(filePath)}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="divider" />
+
+          <h2>3. Ask Gemini to Propose Edit</h2>
+          <form className="approval-form" onSubmit={handleProposeEdit}>
             <label className="field">
-              <span>Proposed Content</span>
+              <span>Instruction</span>
               <textarea
                 rows={3}
-                value={proposedContent}
-                onChange={(e) => setProposedContent(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="field">
-              <span>Reason</span>
-              <input
-                type="text"
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
                 required
               />
             </label>
@@ -221,14 +380,14 @@ export default function App() {
               className="btn btn-primary"
               disabled={loading || !activeSessionId}
             >
-              Create Approval Request
+              {loading ? "Working..." : "Run Gemini & Request Approval"}
             </button>
           </form>
         </section>
 
         <section className="card">
           <div className="card-header">
-            <h2>3. Approvals ({visibleApprovals.length})</h2>
+            <h2>4. Approvals ({visibleApprovals.length})</h2>
             <button className="btn btn-secondary" onClick={() => refreshApprovals()}>
               Refresh
             </button>
@@ -271,7 +430,7 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>4. Live SSE Events</h2>
+          <h2>5. Live SSE Events</h2>
           {events.length === 0 ? (
             <p className="empty-text">Waiting for real-time events...</p>
           ) : (
@@ -287,6 +446,81 @@ export default function App() {
           )}
         </section>
       </main>
+
+      {isBrowserOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setIsBrowserOpen(false)}
+        >
+          <div
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header">
+              <h3>Browse Workspace</h3>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setIsBrowserOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            {browseData && (
+              <div className="browser-path-bar">
+                <span className="browser-path-text">
+                  {browseData.rootDisplay}
+                  {browseData.currentPath ? `\\${browseData.currentPath.replaceAll("/", "\\")}` : ""}
+                </span>
+                {browseData.parentPath !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => loadBrowsePath(browseData.parentPath ?? "")}
+                  >
+                    ↑ Up
+                  </button>
+                )}
+              </div>
+            )}
+
+            {browseError && <div className="error-banner">{browseError}</div>}
+
+            {browseLoading ? (
+              <p className="empty-text">Loading...</p>
+            ) : browseData && browseData.entries.length === 0 ? (
+              <p className="empty-text">This folder has no subfolders or .md / .txt / .csv files.</p>
+            ) : (
+              <ul className="browser-list">
+                {browseData?.entries.map((entry) => (
+                  <li key={entry.relativePath}>
+                    <button
+                      type="button"
+                      className={`browser-item ${entry.isDirectory ? "is-dir" : "is-file"}`}
+                      onClick={() => {
+                        if (entry.isDirectory) {
+                          loadBrowsePath(entry.relativePath);
+                        } else {
+                          handleSelectBrowsedFile(entry.relativePath);
+                        }
+                      }}
+                    >
+                      <span>
+                        {entry.isDirectory ? "📁 " : "📄 "}
+                        {entry.name}
+                      </span>
+                      {!entry.isDirectory && entry.sizeBytes != null && (
+                        <span className="browser-size">{entry.sizeBytes} B</span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

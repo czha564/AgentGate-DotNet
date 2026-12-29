@@ -1,4 +1,4 @@
-export const API_BASE = "http://localhost:5034";
+export const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 export interface AgentSession {
   id: string;
@@ -33,6 +33,16 @@ export interface CreateApprovalPayload {
   reason: string;
 }
 
+export interface SaveWorkspaceFilePayload {
+  relativePath: string;
+  content: string;
+}
+
+export interface ProposeEditPayload {
+  targetRelativePath: string;
+  instruction: string;
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text();
@@ -46,15 +56,56 @@ export async function getSessions(): Promise<AgentSession[]> {
   return handleResponse<AgentSession[]>(res);
 }
 
-export async function createSession(): Promise<AgentSession> {
-  const res = await fetch(`${API_BASE}/api/sessions`, { method: "POST" });
+export async function createSession(title?: string): Promise<AgentSession> {
+  const res = await fetch(`${API_BASE}/api/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: title?.trim() || null }),
+  });
   return handleResponse<AgentSession>(res);
 }
+
 
 export async function getApprovals(status?: string): Promise<ApprovalRequest[]> {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
   const res = await fetch(`${API_BASE}/api/approvals${query}`);
   return handleResponse<ApprovalRequest[]>(res);
+}
+
+export async function getWorkspaceFiles(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/workspace/files`);
+  return handleResponse<string[]>(res);
+}
+
+export async function deleteWorkspaceFile(relativePath: string): Promise<{ deleted: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/workspace/files?relativePath=${encodeURIComponent(relativePath)}`,
+    { method: "DELETE" }
+  );
+  return handleResponse<{ deleted: string }>(res);
+}
+
+export async function saveWorkspaceFile(
+  payload: SaveWorkspaceFilePayload
+): Promise<{ saved: string }> {
+  const res = await fetch(`${API_BASE}/api/workspace/write`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<{ saved: string }>(res);
+}
+
+export async function proposeEdit(
+  sessionId: string,
+  payload: ProposeEditPayload
+): Promise<ApprovalRequest> {
+  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/agent/propose-edit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<ApprovalRequest>(res);
 }
 
 export async function createApproval(
@@ -79,4 +130,28 @@ export async function submitDecision(
     body: JSON.stringify({ decision }),
   });
   return handleResponse<ApprovalRequest>(res);
+}
+
+export interface WorkspaceBrowseEntry {
+  name: string;
+  relativePath: string;
+  isDirectory: boolean;
+  sizeBytes?: number | null;
+}
+
+export interface WorkspaceBrowseResult {
+  rootDisplay: string;
+  currentPath: string;
+  parentPath: string | null;
+  entries: WorkspaceBrowseEntry[];
+}
+
+export async function browseWorkspace(subPath = ""): Promise<WorkspaceBrowseResult> {
+  const query = subPath ? `?subPath=${encodeURIComponent(subPath)}` : "";
+  const res = await fetch(`${API_BASE}/api/workspace/browse${query}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error ?? "Failed to browse workspace");
+  }
+  return data as WorkspaceBrowseResult;
 }

@@ -51,11 +51,20 @@ using (var scope = app.Services.CreateScope())
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "AgentGate.Api" }));
 
-app.MapPost("/api/sessions", async (AgentGateDbContext db) =>
+app.MapPost("/api/sessions", async (CreateSessionRequest? req, AgentGateDbContext db) =>
 {
-  var session = new AgentSession { Title = "Day 1 Test Session" };
+  var title = string.IsNullOrWhiteSpace(req?.Title)
+      ? $"Session {DateTime.UtcNow:MM-dd HH:mm}"
+      : req.Title.Trim();
+
+  var session = new AgentSession
+  {
+    Title = title
+  };
+
   db.Sessions.Add(session);
   await db.SaveChangesAsync();
+
   return Results.Created($"/api/sessions/{session.Id}", session);
 });
 
@@ -64,6 +73,27 @@ app.MapGet("/api/sessions", async (AgentGateDbContext db) =>
 
 app.MapGet("/api/workspace/files", (WorkspaceSandboxService sandbox) =>
     Results.Ok(sandbox.ListFiles()));
+
+app.MapDelete("/api/workspace/files", (string relativePath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    sandbox.DeleteFile(relativePath);
+    return Results.Ok(new { deleted = relativePath });
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (FileNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+});
 
 app.MapPost("/api/workspace/write", async (WriteFileRequest req, WorkspaceSandboxService sandbox) =>
 {
@@ -79,6 +109,23 @@ app.MapPost("/api/workspace/write", async (WriteFileRequest req, WorkspaceSandbo
   catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
   {
     return Results.BadRequest(new { error = ex.Message });
+  }
+});
+
+app.MapGet("/api/workspace/browse", (string? subPath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    var result = sandbox.Browse(subPath);
+    return Results.Ok(result);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (DirectoryNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
   }
 });
 
@@ -345,6 +392,9 @@ record AgentProposeEditRequest(
     string TargetRelativePath,
     string Instruction
 );
+
+record CreateSessionRequest(string? Title);
+
 
 public partial class Program { }
 
