@@ -205,6 +205,73 @@
   border-color: #2563eb;
 }
 
+.workspace-files-box {
+  margin-top: 14px;
+}
+
+.workspace-files-header {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #374151;
+  margin-bottom: 6px;
+}
+
+.workspace-files-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.workspace-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.workspace-file-item {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  color: #1f2937;
+  cursor: pointer;
+}
+
+.workspace-file-delete {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  background: #fee2e2;
+  color: #b91c1c;
+  flex-shrink: 0;
+}
+
+.workspace-file-delete:hover:not(:disabled) {
+  background: #fecaca;
+}
+
+.workspace-file-item:hover {
+  background: #f3f4f6;
+}
+
+.workspace-file-item.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
 .btn {
   padding: 8px 14px;
   border: none;

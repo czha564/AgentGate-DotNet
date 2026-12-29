@@ -72,11 +72,23 @@ export async function getApprovals(status?: string): Promise<ApprovalRequest[]> 
   return handleResponse<ApprovalRequest[]>(res);
 }
 
+export async function getWorkspaceFiles(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/workspace/files`);
+  return handleResponse<string[]>(res);
+}
+
+export async function deleteWorkspaceFile(relativePath: string): Promise<{ deleted: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/workspace/files?relativePath=${encodeURIComponent(relativePath)}`,
+    { method: "DELETE" }
+  );
+  return handleResponse<{ deleted: string }>(res);
+}
+
 export async function saveWorkspaceFile(
   payload: SaveWorkspaceFilePayload
 ): Promise<{ saved: string }> {
-  // 如果你 Program.cs 里不是这个路径（比如 /api/workspace/write），改这一行即可
-  const res = await fetch(`${API_BASE}/api/workspace/files`, {
+  const res = await fetch(`${API_BASE}/api/workspace/write`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

@@ -2,8 +2,10 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   API_BASE,
   createSession,
+  deleteWorkspaceFile,
   getApprovals,
   getSessions,
+  getWorkspaceFiles,
   proposeEdit,
   saveWorkspaceFile,
   submitDecision,
@@ -32,6 +34,7 @@ export default function App() {
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
   const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
 
 
   // Gemini instruction state
@@ -44,15 +47,22 @@ export default function App() {
     setApprovals(list);
   }
 
+  async function refreshWorkspaceFiles() {
+    const files = await getWorkspaceFiles();
+    setWorkspaceFiles(files);
+  }
+
   useEffect(() => {
     async function loadInitial() {
       try {
-        const [sessionList, approvalList] = await Promise.all([
+        const [sessionList, approvalList, fileList] = await Promise.all([
           getSessions(),
           getApprovals(),
+          getWorkspaceFiles(),
         ]);
         setSessions(sessionList);
         setApprovals(approvalList);
+        setWorkspaceFiles(fileList);
         if (sessionList.length > 0) {
           setActiveSessionId(sessionList[0].id);
         }
@@ -159,9 +169,25 @@ export default function App() {
         relativePath: targetPath,
         content: fileContent,
       });
+      await refreshWorkspaceFiles();
       setNotice(`Saved to workspace: ${result.saved}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save workspace file");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDeleteWorkspaceFile(filePath: string) {
+    setError("");
+    setNotice("");
+    setLoading(true);
+    try {
+      const result = await deleteWorkspaceFile(filePath);
+      setWorkspaceFiles((prev) => prev.filter((f) => f !== filePath));
+      setNotice(`Deleted from workspace: ${result.deleted}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete workspace file");
     } finally {
       setLoading(false);
     }
@@ -197,6 +223,9 @@ export default function App() {
     try {
       const updated = await submitDecision(id, decision);
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (decision === "Approve") {
+        refreshWorkspaceFiles().catch(() => { });
+      }
       setNotice(
         decision === "Approve"
           ? `Approved & written to ${updated.targetRelativePath}.`
@@ -339,6 +368,37 @@ export default function App() {
             </button>
           </form>
 
+          <div className="workspace-files-box">
+            <div className="workspace-files-header">
+              <span>Uploaded Files ({workspaceFiles.length})</span>
+            </div>
+            {workspaceFiles.length === 0 ? (
+              <p className="empty-text">No files uploaded yet.</p>
+            ) : (
+              <ul className="workspace-files-list">
+                {workspaceFiles.map((filePath) => (
+                  <li key={filePath} className="workspace-file-row">
+                    <button
+                      type="button"
+                      className={`workspace-file-item ${filePath === targetPath ? "active" : ""}`}
+                      onClick={() => setTargetPath(filePath)}
+                      title="Click to select as Target Relative Path"
+                    >
+                      {filePath}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn workspace-file-delete"
+                      disabled={loading}
+                      onClick={() => handleDeleteWorkspaceFile(filePath)}
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
           <div className="divider" />
 

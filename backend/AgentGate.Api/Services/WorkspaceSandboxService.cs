@@ -58,6 +58,15 @@ public class WorkspaceSandboxService
     return await File.ReadAllTextAsync(safePath, ct);
   }
 
+  public void DeleteFile(string relativePath)
+  {
+    var safePath = ResolveSafePath(relativePath);
+    if (!File.Exists(safePath))
+      throw new FileNotFoundException("工作区中找不到指定文件。", relativePath);
+
+    File.Delete(safePath);
+  }
+
   public IReadOnlyList<string> ListFiles()
   {
     return Directory.EnumerateFiles(_rootPath, "*", SearchOption.AllDirectories)

@@ -74,6 +74,27 @@ app.MapGet("/api/sessions", async (AgentGateDbContext db) =>
 app.MapGet("/api/workspace/files", (WorkspaceSandboxService sandbox) =>
     Results.Ok(sandbox.ListFiles()));
 
+app.MapDelete("/api/workspace/files", (string relativePath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    sandbox.DeleteFile(relativePath);
+    return Results.Ok(new { deleted = relativePath });
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (FileNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+});
+
 app.MapPost("/api/workspace/write", async (WriteFileRequest req, WorkspaceSandboxService sandbox) =>
 {
   try
