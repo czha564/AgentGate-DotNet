@@ -1,15 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace AgentGate.Tests;
 
-public class HighRiskApiTests : IClassFixture<WebApplicationFactory<Program>>
+public class HighRiskApiTests : IClassFixture<IsolatedApiFactory>
 {
-  private readonly WebApplicationFactory<Program> _factory;
+  private readonly IsolatedApiFactory _factory;
 
-  public HighRiskApiTests(WebApplicationFactory<Program> factory)
+  public HighRiskApiTests(IsolatedApiFactory factory)
   {
     _factory = factory;
   }

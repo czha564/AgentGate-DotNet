@@ -15,10 +15,6 @@ builder.Services.AddSingleton<WorkspaceSandboxService>();
 // 注册 ApprovalEventBus 为单例服务
 builder.Services.AddSingleton<ApprovalEventBus>();
 
-
-// 注册 ApprovalEventBus 为单例服务
-builder.Services.AddSingleton<ApprovalEventBus>();
-
 // 注册 Gemini LLM 客户端
 builder.Services.AddHttpClient<IAgentLlmClient, GeminiLlmClient>();
 
@@ -188,7 +184,7 @@ app.MapPost("/api/sessions/{sessionId:guid}/approvals", async (
   return Results.Created($"/api/approvals/{approval.Id}", approval);
 });
 
-// 3. 提交人工审批决定（Approve / Reject）
+// 3. 提交人工审批决定（Approve / Reject，支持自审与审批前微调）
 app.MapPost("/api/approvals/{id:guid}/decision", async (
     Guid id,
     ApprovalDecisionRequest req,
@@ -211,33 +207,51 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
     return Results.BadRequest(new { error = "Decision must be 'Approve' or 'Reject'" });
   }
 
+  var existing = await db.ApprovalRequests.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+  if (existing is null)
+  {
+    return Results.NotFound(new { error = "Approval request not found" });
+  }
+  if (existing.Status != "Pending")
+  {
+    return Results.Conflict(new { error = $"Already decided: {existing.Status}" });
+  }
+
   var decidedAt = DateTime.UtcNow;
+  var reviewedBy = string.IsNullOrWhiteSpace(req.ReviewedBy) ? "Reviewer" : req.ReviewedBy.Trim();
+  var note = string.IsNullOrWhiteSpace(req.DecisionNote) ? null : req.DecisionNote.Trim();
+  var finalContent = req.EditedContent ?? existing.ProposedContent;
+  var contentEdited = req.EditedContent is not null && req.EditedContent != existing.ProposedContent;
+  var modifiedBy = contentEdited
+      ? (string.IsNullOrWhiteSpace(req.ModifiedBy) ? reviewedBy : req.ModifiedBy.Trim())
+      : existing.ModifiedBy;
+  DateTime? lastEditedAt = contentEdited ? decidedAt : existing.LastEditedAtUtc;
 
   // 原子条件更新：只有当 Id 匹配且 Status 仍为 Pending 时才会更新成功
   var affectedRows = await db.ApprovalRequests
       .Where(a => a.Id == id && a.Status == "Pending")
       .ExecuteUpdateAsync(setters => setters
           .SetProperty(a => a.Status, newStatus)
-          .SetProperty(a => a.DecidedAtUtc, decidedAt));
+          .SetProperty(a => a.DecidedAtUtc, decidedAt)
+          .SetProperty(a => a.ReviewedBy, reviewedBy)
+          .SetProperty(a => a.DecisionNote, note)
+          .SetProperty(a => a.ProposedContent, finalContent)
+          .SetProperty(a => a.ModifiedBy, modifiedBy)
+          .SetProperty(a => a.LastEditedAtUtc, lastEditedAt));
 
   if (affectedRows == 0)
   {
-    var existing = await db.ApprovalRequests.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
-    if (existing is null)
-    {
-      return Results.NotFound(new { error = "Approval request not found" });
-    }
-
-    return Results.Conflict(new { error = $"Already decided: {existing.Status}" });
+    var latest = await db.ApprovalRequests.AsNoTracking().FirstAsync(a => a.Id == id);
+    return Results.Conflict(new { error = $"Already decided: {latest.Status}" });
   }
 
   var updated = await db.ApprovalRequests.AsNoTracking().FirstAsync(a => a.Id == id);
-
 
   if (updated.Status == "Approved")
   {
     try
     {
+      // 规则 6：TargetRelativePath 已存在则直接覆盖；不存在则自动导出新文件
       await sandbox.WriteTextAsync(updated.TargetRelativePath, updated.ProposedContent);
     }
     catch (UnauthorizedAccessException ex)
@@ -249,9 +263,6 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
       return Results.BadRequest(new { error = ex.Message });
     }
   }
-
-
-
 
   eventBus.Publish(new ApprovalEvent(
       Type: "approval.decided",
@@ -305,7 +316,7 @@ app.MapGet("/api/sessions/{sessionId:guid}/events", async (
 });
 
 
-// Agent 读取工作区真实文档，调用 Gemini 生成修改建议并写入 Pending 审批
+// Agent 读取工作区一个或多个文档，调用 Gemini 生成总结或改写草稿并写入 Pending 审批
 app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
     Guid sessionId,
     AgentProposeEditRequest req,
@@ -321,10 +332,32 @@ app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
     return Results.NotFound(new { error = "Session not found" });
   }
 
-  string currentContent;
+  if (string.IsNullOrWhiteSpace(req.TargetRelativePath))
+  {
+    return Results.BadRequest(new { error = "TargetRelativePath is required." });
+  }
+
+  var mode = string.Equals(req.Mode?.Trim(), "summarize", StringComparison.OrdinalIgnoreCase)
+      ? "summarize"
+      : "rewrite";
+
+  // 没传 SourcePaths 时，默认读 TargetRelativePath（兼容旧的单文件调用）
+  var sourcePaths = (req.SourcePaths is { Count: > 0 }
+          ? req.SourcePaths
+          : new List<string> { req.TargetRelativePath })
+      .Where(p => !string.IsNullOrWhiteSpace(p))
+      .Select(p => p.Trim())
+      .Distinct(StringComparer.OrdinalIgnoreCase)
+      .ToList();
+
+  var contentBlocks = new List<string>();
   try
   {
-    currentContent = await sandbox.ReadTextAsync(req.TargetRelativePath);
+    foreach (var path in sourcePaths)
+    {
+      var text = await sandbox.ReadTextAsync(path);
+      contentBlocks.Add($"=== SOURCE FILE: {path} ===\n{text}");
+    }
   }
   catch (UnauthorizedAccessException ex)
   {
@@ -339,19 +372,29 @@ app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
     return Results.BadRequest(new { error = ex.Message });
   }
 
+  var combinedContent = string.Join("\n\n", contentBlocks);
+  var modePrompt = mode == "summarize"
+      ? $"[MODE: SUMMARIZE] Combine and summarize the {sourcePaths.Count} source file(s) into a clear Markdown report for output file '{req.TargetRelativePath}'.\nInstruction: {req.Instruction}"
+      : $"[MODE: REWRITE] Rewrite or merge the {sourcePaths.Count} source file(s) into the target file '{req.TargetRelativePath}'.\nInstruction: {req.Instruction}";
+
   var proposedContent = await llm.ProposeDocumentEditAsync(
       req.TargetRelativePath,
-      currentContent,
-      req.Instruction,
+      combinedContent,
+      modePrompt,
       ct);
+
+  var requestedBy = string.IsNullOrWhiteSpace(req.RequestedBy) ? "Operator" : req.RequestedBy.Trim();
 
   var approval = new ApprovalRequest
   {
     SessionId = sessionId,
-    TargetRelativePath = req.TargetRelativePath,
+    TargetRelativePath = req.TargetRelativePath.Trim(),
     ProposedContent = proposedContent,
     Reason = req.Instruction,
-    Status = "Pending"
+    Status = "Pending",
+    Mode = mode,
+    SourcePathsJson = JsonSerializer.Serialize(sourcePaths),
+    RequestedBy = requestedBy
   };
 
   db.ApprovalRequests.Add(approval);
@@ -385,18 +428,22 @@ record CreateApprovalRequest(
 
 
 record ApprovalDecisionRequest(
-    string Decision // "Approve" 或 "Reject"
+    string Decision, // "Approve" 或 "Reject"
+    string? ReviewedBy = null,
+    string? DecisionNote = null,
+    string? EditedContent = null,
+    string? ModifiedBy = null
 );
 
 record AgentProposeEditRequest(
     string TargetRelativePath,
-    string Instruction
+    string Instruction,
+    List<string>? SourcePaths = null,
+    string? Mode = null, // "summarize" | "rewrite"
+    string? RequestedBy = null
 );
 
 record CreateSessionRequest(string? Title);
-
-
-public partial class Program { }
 
 
 public partial class Program { }
