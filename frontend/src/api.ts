@@ -182,3 +182,23 @@ export async function browseWorkspace(subPath = ""): Promise<WorkspaceBrowseResu
   }
   return data as WorkspaceBrowseResult;
 }
+
+export async function downloadWorkspaceFile(relativePath: string): Promise<void> {
+  const url = `${API_BASE}/api/workspace/download?relativePath=${encodeURIComponent(relativePath)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error ?? `Download failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const normalized = relativePath.replaceAll("\\", "/");
+  link.href = objectUrl;
+  link.download = normalized.split("/").pop() || "deliverable.txt";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}

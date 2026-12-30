@@ -3,6 +3,7 @@ import {
   API_BASE,
   browseWorkspace,
   createSession,
+  downloadWorkspaceFile,
   getApprovals,
   getSessions,
   proposeEdit,
@@ -262,9 +263,22 @@ export default function App() {
     }
   }
 
+  async function handleDownload(relativePath: string) {
+    setError("");
+    setNotice("");
+    try {
+      await downloadWorkspaceFile(relativePath);
+      setNotice(`Downloaded ${relativePath}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to download file");
+    }
+  }
+
   const visibleApprovals = activeSessionId
     ? approvals.filter((a) => a.sessionId === activeSessionId)
     : approvals;
+
+  const deliverables = visibleApprovals.filter((a) => a.status === "Approved");
 
   return (
     <div className="app-shell">
@@ -566,6 +580,43 @@ export default function App() {
                   <span className="event-type">{evt.Type}</span>
                   <span>{evt.TargetRelativePath}</span>
                   <span className="event-status">{evt.Status}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="divider" />
+
+          <div className="card-header">
+            <h2>6. Deliverables ({deliverables.length})</h2>
+          </div>
+          {deliverables.length === 0 ? (
+            <p className="empty-text">Approved output files will appear here for download.</p>
+          ) : (
+            <ul className="workspace-files-list">
+              {deliverables.map((item) => (
+                <li
+                  key={`deliv-${item.id}`}
+                  className="workspace-file-row"
+                  style={{ justifyContent: "space-between" }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+                    <code className="path-tag">{item.targetRelativePath}</code>
+                    <small style={{ color: "#64748b", fontSize: "0.78rem" }}>
+                      {item.mode ? `${item.mode} · ` : ""}
+                      {formatAuditLine(item)}
+                      {item.decidedAtUtc
+                        ? ` · ${new Date(item.decidedAtUtc).toLocaleString()}`
+                        : ""}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => handleDownload(item.targetRelativePath)}
+                  >
+                    Download
+                  </button>
                 </li>
               ))}
             </ul>

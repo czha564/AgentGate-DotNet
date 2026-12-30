@@ -125,6 +125,38 @@ app.MapGet("/api/workspace/browse", (string? subPath, WorkspaceSandboxService sa
   }
 });
 
+app.MapGet("/api/workspace/download", async (string relativePath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    var content = await sandbox.ReadTextAsync(relativePath);
+    var fileName = Path.GetFileName(relativePath.Replace('\\', '/'));
+    var ext = Path.GetExtension(fileName).ToLowerInvariant();
+    var contentType = ext switch
+    {
+      ".md" => "text/markdown; charset=utf-8",
+      ".csv" => "text/csv; charset=utf-8",
+      ".txt" => "text/plain; charset=utf-8",
+      _ => "application/octet-stream"
+    };
+
+    var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+    return Results.File(bytes, contentType, fileDownloadName: fileName);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (FileNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+});
+
 
 
 //3 APIs in approval workflow
