@@ -1103,3 +1103,13 @@ html, body {
   overflow-y: auto;
   box-sizing: border-box;
 }
+
+
+.path-tag {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}

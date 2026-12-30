@@ -3,7 +3,7 @@ import {
   API_BASE,
   browseWorkspace,
   createSession,
-  downloadWorkspaceFile,
+  exportApproval,
   getApprovals,
   getSessions,
   proposeEdit,
@@ -267,6 +267,12 @@ export default function App() {
     loadBrowsePath("");
   }
 
+  function formatInstructionLabel(text?: string, maxLength = 36): string {
+    const clean = (text || "").trim().replace(/\s+/g, " ");
+    if (!clean) return "Untitled question";
+    return clean.length > maxLength ? `${clean.slice(0, maxLength)}...` : clean;
+  }
+
   function formatAuditLine(item: ApprovalRequest): string {
     const requested = item.requestedBy || "Operator";
     const modified = item.modifiedBy ? ` · Edited by ${item.modifiedBy}` : "";
@@ -330,27 +336,21 @@ export default function App() {
       return;
     }
 
-    const basePath =
-      targetPath.trim() ||
-      (selectedFiles[0] ? getParentFolder(selectedFiles[0]) : "");
-
-    const resolvedTargetPath =
-      basePath && !basePath.endsWith("/")
-        ? basePath
-        : `${basePath}draft-${Date.now()}.md`;
+    // 点 Run / Generate 时，不再读取 6. Deliverables 的 targetPath
+    const draftTargetPath = selectedFiles[0]
+      ? `${getParentFolder(selectedFiles[0])}unsaved-draft.md`
+      : "unsaved-draft.md";
 
     setLoading(true);
     try {
       const created = await proposeEdit(activeSessionId, {
-        targetRelativePath: resolvedTargetPath,
+        targetRelativePath: draftTargetPath,
         instruction,
         sourcePaths: selectedFiles,
         requestedBy: currentUser,
       });
       setApprovals((prev) => [created, ...prev]);
-      setNotice(
-        `Gemini proposal created for ${created.targetRelativePath} (Pending approval).`
-      );
+      setNotice("Gemini proposal created (Pending approval).");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to propose edit");
     } finally {
@@ -386,32 +386,51 @@ export default function App() {
       });
       setNotice(
         decision === "Approve"
-          ? `Approved & written to ${updated.targetRelativePath}.`
-          : `Rejected proposal for ${updated.targetRelativePath}.`
+          ? "Approved. Enter File Path in Deliverables and click Download to save."
+          : "Rejected proposal."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit decision");
     }
   }
 
-  async function handleDownload(itemId: string, relativePath: string) {
+  async function handleDownload(item: ApprovalRequest, exportPath: string) {
+    const cleanPath = exportPath.trim();
+    if (!cleanPath) {
+      setError("Please enter a File Path in Deliverables before downloading.");
+      return;
+    }
+
     setError("");
     setNotice("");
     try {
-      await downloadWorkspaceFile(relativePath);
+      const updated = await exportApproval(item.id, cleanPath);
+      setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+
+      const fileName = cleanPath.replace(/\\/g, "/").split("/").pop() || "summary.txt";
+      const blob = new Blob([updated.proposedContent ?? item.proposedContent ?? ""], {
+        type: "text/plain;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
       if (activeSessionId) {
         setDownloadedIdsBySession((prev) => {
           const existing = prev[activeSessionId] ?? [];
-          if (existing.includes(itemId)) return prev;
-          return {
-            ...prev,
-            [activeSessionId]: [itemId, ...existing],
-          };
+          return existing.includes(item.id)
+            ? prev
+            : { ...prev, [activeSessionId]: [item.id, ...existing] };
         });
       }
-      setNotice(`Downloaded ${relativePath}`);
+      setNotice(`Saved & downloaded ${cleanPath}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to download file");
+      setError(err instanceof Error ? err.message : "Failed to save and download file");
     }
   }
 
@@ -438,8 +457,16 @@ export default function App() {
 
   const deliverables = visibleApprovals.filter((a) => a.status === "Approved");
   const latestDeliverable = deliverables[0];
-  const latestDownloadPath =
-    targetPath.trim() || latestDeliverable?.targetRelativePath || "";
+
+  function onClickDownloadLatest() {
+    if (!latestDeliverable) return;
+    const exportPath = targetPath.trim();
+    if (!exportPath) {
+      setError("Please enter a File Path in Deliverables before downloading.");
+      return;
+    }
+    handleDownload(latestDeliverable, exportPath);
+  }
 
   const liveSessionEvents = activeSessionId ? (eventsBySession[activeSessionId] ?? []) : [];
   const historicalEvents: ApprovalSseEvent[] = visibleApprovals.flatMap((a) => {
@@ -692,7 +719,7 @@ export default function App() {
                 return (
                   <article key={item.id} className={`approval-card ${isCollapsed ? "is-collapsed" : ""}`}>
                     <div className="approval-top">
-                      <code className="path-tag">{item.targetRelativePath}</code>
+                      <code className="path-tag" title={item.reason || ""}>{formatInstructionLabel(item.reason)}</code>
                       <div className="approval-badges">
                         {item.mode && (
                           <span className="status-badge" style={{ background: "#e2e8f0", color: "#334155" }}>
@@ -718,8 +745,6 @@ export default function App() {
 
                     {!isCollapsed && (
                       <>
-                        <p className="approval-reason">{item.reason}</p>
-
                         {item.status === "Pending" ? (
                           <>
                             <textarea
@@ -804,11 +829,8 @@ export default function App() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!latestDeliverable || !latestDownloadPath}
-                onClick={() =>
-                  latestDeliverable &&
-                  handleDownload(latestDeliverable.id, latestDownloadPath)
-                }
+                disabled={!latestDeliverable}
+                onClick={onClickDownloadLatest}
               >
                 Download
               </button>
@@ -823,7 +845,7 @@ export default function App() {
                 return (
                   <li key={`deliv-${item.id}`} className="deliverable-row">
                     <div className="deliverable-info" style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <code className="path-tag">{item.targetRelativePath}</code>
+                      <code className="path-tag" title={item.reason || ""}>{formatInstructionLabel(item.reason)}</code>
                       <small className="deliverable-meta" style={{ color: "#64748b", fontSize: "0.78rem" }}>
                         {formatAuditLine(item)}
                         {item.decidedAtUtc

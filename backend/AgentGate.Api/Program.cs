@@ -447,6 +447,48 @@ app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
   return Results.Created($"/api/approvals/{approval.Id}", approval);
 });
 
+app.MapPost("/api/approvals/{id:guid}/export", async (
+    Guid id,
+    ExportApprovalRequest req,
+    AgentGateDbContext db,
+    WorkspaceSandboxService sandbox) =>
+{
+  if (string.IsNullOrWhiteSpace(req.TargetRelativePath))
+  {
+    return Results.BadRequest(new { error = "TargetRelativePath is required." });
+  }
+
+  var approval = await db.ApprovalRequests.FindAsync(id);
+  if (approval is null)
+  {
+    return Results.NotFound(new { error = "Approval request not found" });
+  }
+
+  if (approval.Status != "Approved")
+  {
+    return Results.BadRequest(new { error = "Only approved items can be exported." });
+  }
+
+  var cleanPath = req.TargetRelativePath.Trim();
+  try
+  {
+    await sandbox.WriteTextAsync(cleanPath, approval.ProposedContent);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+
+  approval.TargetRelativePath = cleanPath;
+  await db.SaveChangesAsync();
+
+  return Results.Ok(approval);
+});
+
 
 
 
@@ -479,6 +521,8 @@ record AgentProposeEditRequest(
 );
 
 record CreateSessionRequest(string? Title);
+
+record ExportApprovalRequest(string TargetRelativePath);
 
 
 public partial class Program { }
