@@ -3,6 +3,7 @@ import {
   API_BASE,
   browseWorkspace,
   createSession,
+  exportApproval,
   getApprovals,
   getSessions,
   proposeEdit,
@@ -14,38 +15,148 @@ import {
 } from "./api";
 import "./App.css";
 
+function getParentFolder(relativePath: string): string {
+  const normalized = relativePath.replace(/\\/g, "/");
+  const lastSlash = normalized.lastIndexOf("/");
+  return lastSlash >= 0 ? normalized.slice(0, lastSlash + 1) : "";
+}
+
 export default function App() {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
-  const [events, setEvents] = useState<ApprovalSseEvent[]>([]);
+  const [eventsBySession, setEventsBySession] = useState<Record<string, ApprovalSseEvent[]>>({});
   const [sseStatus, setSseStatus] = useState<"disconnected" | "connected" | "error">("disconnected");
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
 
   // Workspace file browser state
-  const [targetPath, setTargetPath] = useState("");
+  const [targetPathBySession, setTargetPathBySession] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("agentgate.targetPathBySession");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(
+      "agentgate.targetPathBySession",
+      JSON.stringify(targetPathBySession)
+    );
+  }, [targetPathBySession]);
+
+  const targetPath = activeSessionId ? (targetPathBySession[activeSessionId] ?? "") : "";
+
+  function setTargetPathForActive(value: string) {
+    if (!activeSessionId) return;
+    setTargetPathBySession((prev) => ({
+      ...prev,
+      [activeSessionId]: value,
+    }));
+  }
+
+  const [downloadedIdsBySession, setDownloadedIdsBySession] = useState<
+    Record<string, string[]>
+  >(() => {
+    try {
+      const raw = localStorage.getItem("agentgate.downloadedIdsBySession");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(
+      "agentgate.downloadedIdsBySession",
+      JSON.stringify(downloadedIdsBySession)
+    );
+  }, [downloadedIdsBySession]);
+
+  const downloadedIds = activeSessionId
+    ? (downloadedIdsBySession[activeSessionId] ?? [])
+    : [];
+
+  const [collapsedApprovalIds, setCollapsedApprovalIds] = useState<string[]>([]);
+
+  function toggleApprovalCollapse(id: string) {
+    setCollapsedApprovalIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
   const [isBrowserOpen, setIsBrowserOpen] = useState(false);
   const [browseData, setBrowseData] = useState<WorkspaceBrowseResult | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
   const [browseError, setBrowseError] = useState("");
-  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [selectedFilesBySession, setSelectedFilesBySession] = useState<
+    Record<string, string[]>
+  >(() => {
+    try {
+      const raw = localStorage.getItem("agentgate.selectedFilesBySession");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(
+      "agentgate.selectedFilesBySession",
+      JSON.stringify(selectedFilesBySession)
+    );
+  }, [selectedFilesBySession]);
+
+  const selectedFiles = activeSessionId
+    ? (selectedFilesBySession[activeSessionId] ?? [])
+    : [];
+
+  function setSelectedFilesForActive(updater: (prev: string[]) => string[]) {
+    if (!activeSessionId) return;
+    setSelectedFilesBySession((prev) => ({
+      ...prev,
+      [activeSessionId]: updater(prev[activeSessionId] ?? []),
+    }));
+  }
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    if (selectedFilesBySession[activeSessionId] !== undefined) return;
+
+    for (const a of approvals) {
+      if (a.sessionId !== activeSessionId || !a.sourcePathsJson) continue;
+      try {
+        const parsed = JSON.parse(a.sourcePathsJson);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+          if (valid.length > 0) {
+            setSelectedFilesBySession((prev) => ({
+              ...prev,
+              [activeSessionId]: valid,
+            }));
+            break;
+          }
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+  }, [activeSessionId, approvals, selectedFilesBySession]);
 
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
 
 
-  // 2 / 6 / 8: 模式、当前操作人、审批前编辑内容与备注
-  const [mode, setMode] = useState<"rewrite" | "summarize">("rewrite");
+  // 2 / 8: 当前操作人、审批前编辑内容与备注
   const [currentUser, setCurrentUser] = useState<string>("Alice");
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
 
   // Gemini instruction state
-  const [instruction, setInstruction] = useState(
-    "Update this note to include a 3-item deployment checklist and a short sign-off line at the end."
-  );
+  const [instruction, setInstruction] = useState("");
 
   async function refreshApprovals() {
     const list = await getApprovals();
@@ -87,7 +198,14 @@ export default function App() {
     const handleApprovalEvent = (e: MessageEvent<string>) => {
       try {
         const data = JSON.parse(e.data) as ApprovalSseEvent;
-        setEvents((prev) => [data, ...prev].slice(0, 10));
+        setEventsBySession((prev) => {
+          const list = prev[data.SessionId] ?? [];
+          const next = [
+            data,
+            ...list.filter((x) => !(x.ApprovalId === data.ApprovalId && x.Type === data.Type)),
+          ].slice(0, 20);
+          return { ...prev, [data.SessionId]: next };
+        });
         refreshApprovals().catch(() => { });
       } catch {
         // ignore malformed event payload
@@ -149,14 +267,10 @@ export default function App() {
     loadBrowsePath("");
   }
 
-  function parseSourcePaths(json?: string): string[] {
-    if (!json) return [];
-    try {
-      const parsed = JSON.parse(json);
-      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
-    } catch {
-      return [];
-    }
+  function formatInstructionLabel(text?: string, maxLength = 36): string {
+    const clean = (text || "").trim().replace(/\s+/g, " ");
+    if (!clean) return "Untitled question";
+    return clean.length > maxLength ? `${clean.slice(0, maxLength)}...` : clean;
   }
 
   function formatAuditLine(item: ApprovalRequest): string {
@@ -173,52 +287,70 @@ export default function App() {
   }
 
   function handleSelectBrowsedFile(relativePath: string) {
-    setSelectedFiles((prev) =>
-      prev.includes(relativePath) ? prev : [...prev, relativePath]
+    setSelectedFilesForActive((prev) =>
+      prev.includes(relativePath)
+        ? prev.filter((f) => f !== relativePath)
+        : [...prev, relativePath]
     );
 
-    // 修复：使用相对文件路径，而不是本地 Windows 目录路径
-    setTargetPath((prev) => (prev.trim() ? prev : relativePath));
-
-    setIsBrowserOpen(false);
+    if (!targetPath.trim()) {
+      setTargetPathForActive(getParentFolder(relativePath));
+    }
     setError("");
-    setNotice(`Added to selection: ${relativePath}`);
   }
 
 
   function handleRemoveSelectedFile(filePath: string) {
-    setSelectedFiles((prev) => prev.filter((f) => f !== filePath));
+    setSelectedFilesForActive((prev) => prev.filter((f) => f !== filePath));
     if (targetPath === filePath) {
-      setTargetPath("");
+      setTargetPathForActive("");
     }
   }
 
 
   async function handleProposeEdit(e: FormEvent) {
     e.preventDefault();
-    if (!activeSessionId) {
-      setError("Please create or select a session first.");
-      return;
-    }
-    if (!targetPath.trim()) {
-      setError("Please enter a Target Path (existing file to overwrite, or new filename to export).");
-      return;
-    }
     setError("");
     setNotice("");
+
+    if (!activeSessionId) {
+      setError("Please select or create a session first.");
+      return;
+    }
+
+    const missingFile = selectedFiles.length === 0;
+    const missingInstruction = !instruction.trim();
+
+    if (missingFile && missingInstruction) {
+      setError("Please select at least one workspace file and enter an instruction for Gemini.");
+      return;
+    }
+
+    if (missingFile) {
+      setError("Please select at least one workspace file.");
+      return;
+    }
+
+    if (missingInstruction) {
+      setError("Please enter an instruction for Gemini.");
+      return;
+    }
+
+    // 点 Run / Generate 时，不再读取 6. Deliverables 的 targetPath
+    const draftTargetPath = selectedFiles[0]
+      ? `${getParentFolder(selectedFiles[0])}unsaved-draft.md`
+      : "unsaved-draft.md";
+
     setLoading(true);
     try {
       const created = await proposeEdit(activeSessionId, {
-        targetRelativePath: targetPath.trim(),
+        targetRelativePath: draftTargetPath,
         instruction,
-        sourcePaths: selectedFiles.length > 0 ? selectedFiles : undefined,
-        mode,
+        sourcePaths: selectedFiles,
         requestedBy: currentUser,
       });
       setApprovals((prev) => [created, ...prev]);
-      setNotice(
-        `Gemini ${mode} proposal created for ${created.targetRelativePath} (Pending approval).`
-      );
+      setNotice("Gemini proposal created (Pending approval).");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to propose edit");
     } finally {
@@ -254,17 +386,125 @@ export default function App() {
       });
       setNotice(
         decision === "Approve"
-          ? `Approved & written to ${updated.targetRelativePath}.`
-          : `Rejected proposal for ${updated.targetRelativePath}.`
+          ? "Approved. Enter File Path in Deliverables and click Download to save."
+          : "Rejected proposal."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit decision");
     }
   }
 
+  async function handleDownload(item: ApprovalRequest, exportPath: string) {
+    const cleanPath = exportPath.trim();
+    if (!cleanPath) {
+      setError("Please enter a File Path in Deliverables before downloading.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    try {
+      const updated = await exportApproval(item.id, cleanPath);
+      setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+
+      const fileName = cleanPath.replace(/\\/g, "/").split("/").pop() || "summary.txt";
+      const blob = new Blob([updated.proposedContent ?? item.proposedContent ?? ""], {
+        type: "text/plain;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      if (activeSessionId) {
+        setDownloadedIdsBySession((prev) => {
+          const existing = prev[activeSessionId] ?? [];
+          return existing.includes(item.id)
+            ? prev
+            : { ...prev, [activeSessionId]: [item.id, ...existing] };
+        });
+      }
+      setNotice(`Saved & downloaded ${cleanPath}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save and download file");
+    }
+  }
+
   const visibleApprovals = activeSessionId
     ? approvals.filter((a) => a.sessionId === activeSessionId)
     : approvals;
+
+  const latestApprovalId = visibleApprovals[0]?.id;
+
+  useEffect(() => {
+    if (!latestApprovalId || visibleApprovals.length <= 1) {
+      setCollapsedApprovalIds([]);
+      return;
+    }
+
+    // 默认收起除了最新一条之外的所有已处理记录
+    const previousDecidedIds = visibleApprovals
+      .slice(1)
+      .filter((a) => a.status === "Approved" || a.status === "Rejected")
+      .map((a) => a.id);
+
+    setCollapsedApprovalIds(previousDecidedIds);
+  }, [activeSessionId, latestApprovalId]);
+
+  const deliverables = visibleApprovals.filter((a) => a.status === "Approved");
+  const latestDeliverable = deliverables[0];
+
+  function onClickDownloadLatest() {
+    if (!latestDeliverable) return;
+    const exportPath = targetPath.trim();
+    if (!exportPath) {
+      setError("Please enter a File Path in Deliverables before downloading.");
+      return;
+    }
+    handleDownload(latestDeliverable, exportPath);
+  }
+
+  const liveSessionEvents = activeSessionId ? (eventsBySession[activeSessionId] ?? []) : [];
+  const historicalEvents: ApprovalSseEvent[] = visibleApprovals.flatMap((a) => {
+    const items: ApprovalSseEvent[] = [
+      {
+        Type: "approval.created",
+        SessionId: a.sessionId,
+        ApprovalId: a.id,
+        Status: "Pending",
+        TargetRelativePath: a.targetRelativePath,
+        TimestampUtc: a.createdAtUtc,
+        Actor: a.requestedBy,
+      },
+    ];
+    if (a.decidedAtUtc) {
+      items.push({
+        Type: "approval.decided",
+        SessionId: a.sessionId,
+        ApprovalId: a.id,
+        Status: a.status,
+        TargetRelativePath: a.targetRelativePath,
+        TimestampUtc: a.decidedAtUtc,
+        Actor: a.reviewedBy ?? undefined,
+      });
+    }
+    return items;
+  });
+
+  const eventMap = new Map<string, ApprovalSseEvent>();
+  for (const evt of [...liveSessionEvents, ...historicalEvents]) {
+    const key = `${evt.ApprovalId}:${evt.Type}`;
+    if (!eventMap.has(key)) {
+      eventMap.set(key, evt);
+    }
+  }
+  const visibleEvents = Array.from(eventMap.values())
+    .sort((a, b) => new Date(b.TimestampUtc).getTime() - new Date(a.TimestampUtc).getTime())
+    .slice(0, 20);
 
   return (
     <div className="app-shell">
@@ -292,13 +532,33 @@ export default function App() {
         </div>
       </header>
 
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div className="error-banner dismissible-banner">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="banner-close"
+            onClick={() => setError("")}
+            aria-label="Close error"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {notice && (
         <div
-          className="error-banner"
+          className="error-banner dismissible-banner"
           style={{ background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }}
         >
-          {notice}
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="banner-close"
+            onClick={() => setNotice("")}
+            aria-label="Close notice"
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -362,7 +622,6 @@ export default function App() {
                     onClick={() => setActiveSessionId(s.id)}
                   >
                     <span className="session-title">{s.title}</span>
-                    <span className="session-id">{s.id.slice(0, 8)}...</span>
                   </button>
                 </li>
               ))}
@@ -381,29 +640,13 @@ export default function App() {
             >
               Browse Workspace Files
             </button>
-
-            <label className="field">
-              <span>Target Path (relative)</span>
-              <input
-                type="text"
-                placeholder="e.g. ClientA/note.md (overwrite) or ClientA/summary.md (new file)"
-                value={targetPath}
-                onChange={(e) => setTargetPath(e.target.value)}
-                required
-              />
-              <small style={{ color: "#64748b", fontSize: "0.8rem" }}>
-                Existing file path = overwrite on Approve · New filename = export new file
-              </small>
-            </label>
           </div>
 
           <div className="workspace-files-box">
             <div className="workspace-files-header">
               <span>Selected Files ({selectedFiles.length})</span>
             </div>
-            {selectedFiles.length === 0 ? (
-              <p className="empty-text">No files selected yet. Click &quot;Browse Workspace Files&quot; above.</p>
-            ) : (
+            {selectedFiles.length > 0 && (
               <ul className="workspace-files-list">
                 {selectedFiles.map((filePath) => {
                   const fileName = filePath.split("/").pop() ?? filePath;
@@ -412,7 +655,7 @@ export default function App() {
                       <button
                         type="button"
                         className={`workspace-file-item ${filePath === targetPath ? "active" : ""}`}
-                        onClick={() => setTargetPath(filePath)}
+                        onClick={() => setTargetPathForActive(filePath)}
                         title={filePath}
                       >
                         {fileName}
@@ -433,38 +676,27 @@ export default function App() {
 
           <div className="divider" />
 
-          <h2>3. Ask Gemini to Propose Edit</h2>
-          <form className="approval-form" onSubmit={handleProposeEdit}>
-            <label className="field">
-              <span>Mode</span>
-              <select
-                value={mode}
-                onChange={(e) => setMode(e.target.value as "rewrite" | "summarize")}
-                style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
-              >
-                <option value="rewrite">Rewrite / Merge into target file</option>
-                <option value="summarize">Summarize selected files into report</option>
-              </select>
-            </label>
+          <h2>3. Instruction</h2>
 
+          <form className="approval-form" onSubmit={handleProposeEdit} noValidate>
             <label className="field">
-              <span>Instruction</span>
               <textarea
                 rows={3}
+                placeholder="Enter instructions (e.g. summarize files, extract action items, rewrite)..."
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
-                required
               />
             </label>
 
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loading || !activeSessionId}
+              disabled={!activeSessionId || loading}
             >
-              {loading ? "Working..." : "Run Gemini & Request Approval"}
+              {loading ? "Working..." : "Run / Generate"}
             </button>
           </form>
+
         </section>
 
         <section className="card">
@@ -480,14 +712,15 @@ export default function App() {
           ) : (
             <div className="approval-list">
               {visibleApprovals.map((item) => {
-                const sources = parseSourcePaths(item.sourcePathsJson);
                 const currentDraft = draftEdits[item.id] ?? item.proposedContent;
+                const isCollapsed = collapsedApprovalIds.includes(item.id);
+                const canCollapse = item.status === "Approved" || item.status === "Rejected";
 
                 return (
-                  <article key={item.id} className="approval-card">
+                  <article key={item.id} className={`approval-card ${isCollapsed ? "is-collapsed" : ""}`}>
                     <div className="approval-top">
-                      <code className="path-tag">{item.targetRelativePath}</code>
-                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <code className="path-tag" title={item.reason || ""}>{formatInstructionLabel(item.reason)}</code>
+                      <div className="approval-badges">
                         {item.mode && (
                           <span className="status-badge" style={{ background: "#e2e8f0", color: "#334155" }}>
                             {item.mode}
@@ -496,57 +729,62 @@ export default function App() {
                         <span className={`status-badge status-${item.status.toLowerCase()}`}>
                           {item.status}
                         </span>
+                        {canCollapse && (
+                          <button
+                            type="button"
+                            className="collapse-btn"
+                            title={isCollapsed ? "展开" : "最小化"}
+                            aria-label={isCollapsed ? "Expand" : "Minimize"}
+                            onClick={() => toggleApprovalCollapse(item.id)}
+                          >
+                            {isCollapsed ? "+" : "−"}
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    <p className="approval-reason">{item.reason}</p>
-
-                    <div style={{ fontSize: "0.82rem", color: "#475569", marginBottom: "8px" }}>
-                      <div>{formatAuditLine(item)}</div>
-                      {sources.length > 0 && (
-                        <div>Sources ({sources.length}): {sources.join(", ")}</div>
-                      )}
-                      {item.decisionNote && <div>Note: {item.decisionNote}</div>}
-                    </div>
-
-                    {item.status === "Pending" ? (
+                    {!isCollapsed && (
                       <>
-                        <textarea
-                          rows={8}
-                          className="content-preview"
-                          style={{ width: "100%", fontFamily: "monospace", boxSizing: "border-box" }}
-                          value={currentDraft}
-                          onChange={(e) =>
-                            setDraftEdits((prev) => ({ ...prev, [item.id]: e.target.value }))
-                          }
-                        />
-                        <input
-                          type="text"
-                          className="text-input"
-                          style={{ width: "100%", marginTop: "8px", boxSizing: "border-box" }}
-                          placeholder="Optional decision note..."
-                          value={decisionNotes[item.id] ?? ""}
-                          onChange={(e) =>
-                            setDecisionNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
-                          }
-                        />
-                        <div className="action-row" style={{ marginTop: "8px" }}>
-                          <button
-                            className="btn btn-approve"
-                            onClick={() => handleDecision(item, "Approve")}
-                          >
-                            Approve
-                          </button>
-                          <button
-                            className="btn btn-reject"
-                            onClick={() => handleDecision(item, "Reject")}
-                          >
-                            Reject
-                          </button>
-                        </div>
+                        {item.status === "Pending" ? (
+                          <>
+                            <textarea
+                              rows={8}
+                              className="content-preview"
+                              style={{ width: "100%", fontFamily: "monospace", boxSizing: "border-box" }}
+                              value={currentDraft}
+                              onChange={(e) =>
+                                setDraftEdits((prev) => ({ ...prev, [item.id]: e.target.value }))
+                              }
+                            />
+                            <input
+                              type="text"
+                              className="text-input"
+                              style={{ width: "100%", marginTop: "8px", boxSizing: "border-box" }}
+                              placeholder="Optional decision note..."
+                              value={decisionNotes[item.id] ?? ""}
+                              onChange={(e) =>
+                                setDecisionNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
+                              }
+                            />
+                            <div className="action-row" style={{ marginTop: "8px" }}>
+                              <button
+                                className="btn btn-approve"
+                                onClick={() => handleDecision(item, "Approve")}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                className="btn btn-reject"
+                                onClick={() => handleDecision(item, "Reject")}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <pre className="content-preview">{item.proposedContent}</pre>
+                        )}
                       </>
-                    ) : (
-                      <pre className="content-preview">{item.proposedContent}</pre>
                     )}
                   </article>
                 );
@@ -557,17 +795,68 @@ export default function App() {
           <div className="divider" />
 
           <h2>5. Live SSE Events</h2>
-          {events.length === 0 ? (
+          {visibleEvents.length === 0 ? (
             <p className="empty-text">Waiting for real-time events...</p>
           ) : (
             <ul className="event-log">
-              {events.map((evt, idx) => (
+              {visibleEvents.map((evt, idx) => (
                 <li key={`${evt.ApprovalId}-${evt.Type}-${idx}`} className="event-item">
                   <span className="event-type">{evt.Type}</span>
                   <span>{evt.TargetRelativePath}</span>
-                  <span className="event-status">{evt.Status}</span>
+                  <span className="event-status">
+                    {evt.Actor ? `by ${evt.Actor} · ` : ""}
+                    {evt.Status}
+                  </span>
                 </li>
               ))}
+            </ul>
+          )}
+
+          <div className="divider" />
+
+          <div className="deliverables-header">
+            <h2>6. Deliverables ({deliverables.length})</h2>
+            <div className="deliverable-path-field">
+              <label htmlFor="deliverable-file-path">File Path:</label>
+              <input
+                id="deliverable-file-path"
+                type="text"
+                className="deliverable-path-input"
+                placeholder="e.g. LegalClientsB/summary.md"
+                value={targetPath}
+                onChange={(e) => setTargetPathForActive(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!latestDeliverable}
+                onClick={onClickDownloadLatest}
+              >
+                Download
+              </button>
+            </div>
+          </div>
+          {deliverables.length === 0 ? (
+            <p className="empty-text">Approved output files will appear here for download.</p>
+          ) : (
+            <ul className="deliverables-list">
+              {deliverables.map((item) => {
+                const isDownloaded = downloadedIds.includes(item.id);
+                return (
+                  <li key={`deliv-${item.id}`} className="deliverable-row">
+                    <div className="deliverable-info" style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                      <code className="path-tag" title={item.reason || ""}>{formatInstructionLabel(item.reason)}</code>
+                      <small className="deliverable-meta" style={{ color: "#64748b", fontSize: "0.78rem" }}>
+                        {formatAuditLine(item)}
+                        {item.decidedAtUtc
+                          ? ` · ${new Date(item.decidedAtUtc).toLocaleString()}`
+                          : ""}
+                        {isDownloaded ? " · Downloaded" : ""}
+                      </small>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -633,8 +922,19 @@ export default function App() {
                       }}
                     >
                       <span>
-                        {entry.isDirectory ? "📁 " : "📄 "}
-                        {entry.name}
+                        {entry.isDirectory ? (
+                          <>📁 {entry.name}</>
+                        ) : (
+                          <>
+                            <input
+                              type="checkbox"
+                              readOnly
+                              checked={selectedFiles.includes(entry.relativePath)}
+                              style={{ marginRight: "8px" }}
+                            />
+                            📄 {entry.name}
+                          </>
+                        )}
                       </span>
                       {!entry.isDirectory && entry.sizeBytes != null && (
                         <span className="browser-size">{entry.sizeBytes} B</span>

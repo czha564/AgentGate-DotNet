@@ -125,6 +125,38 @@ app.MapGet("/api/workspace/browse", (string? subPath, WorkspaceSandboxService sa
   }
 });
 
+app.MapGet("/api/workspace/download", async (string relativePath, WorkspaceSandboxService sandbox) =>
+{
+  try
+  {
+    var content = await sandbox.ReadTextAsync(relativePath);
+    var fileName = Path.GetFileName(relativePath.Replace('\\', '/'));
+    var ext = Path.GetExtension(fileName).ToLowerInvariant();
+    var contentType = ext switch
+    {
+      ".md" => "text/markdown; charset=utf-8",
+      ".csv" => "text/csv; charset=utf-8",
+      ".txt" => "text/plain; charset=utf-8",
+      _ => "application/octet-stream"
+    };
+
+    var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+    return Results.File(bytes, contentType, fileDownloadName: fileName);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (FileNotFoundException ex)
+  {
+    return Results.NotFound(new { error = ex.Message });
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+});
+
 
 
 //3 APIs in approval workflow
@@ -177,7 +209,8 @@ app.MapPost("/api/sessions/{sessionId:guid}/approvals", async (
       ApprovalId: approval.Id,
       Status: approval.Status,
       TargetRelativePath: approval.TargetRelativePath,
-      TimestampUtc: DateTime.UtcNow
+      TimestampUtc: DateTime.UtcNow,
+      Actor: approval.RequestedBy
   ));
 
 
@@ -270,7 +303,8 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
       ApprovalId: updated.Id,
       Status: updated.Status,
       TargetRelativePath: updated.TargetRelativePath,
-      TimestampUtc: decidedAt
+      TimestampUtc: decidedAt,
+      Actor: updated.ReviewedBy
   ));
 
   return Results.Ok(updated);
@@ -406,10 +440,53 @@ app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
       ApprovalId: approval.Id,
       Status: approval.Status,
       TargetRelativePath: approval.TargetRelativePath,
-      TimestampUtc: DateTime.UtcNow
+      TimestampUtc: DateTime.UtcNow,
+      Actor: approval.RequestedBy
   ));
 
   return Results.Created($"/api/approvals/{approval.Id}", approval);
+});
+
+app.MapPost("/api/approvals/{id:guid}/export", async (
+    Guid id,
+    ExportApprovalRequest req,
+    AgentGateDbContext db,
+    WorkspaceSandboxService sandbox) =>
+{
+  if (string.IsNullOrWhiteSpace(req.TargetRelativePath))
+  {
+    return Results.BadRequest(new { error = "TargetRelativePath is required." });
+  }
+
+  var approval = await db.ApprovalRequests.FindAsync(id);
+  if (approval is null)
+  {
+    return Results.NotFound(new { error = "Approval request not found" });
+  }
+
+  if (approval.Status != "Approved")
+  {
+    return Results.BadRequest(new { error = "Only approved items can be exported." });
+  }
+
+  var cleanPath = req.TargetRelativePath.Trim();
+  try
+  {
+    await sandbox.WriteTextAsync(cleanPath, approval.ProposedContent);
+  }
+  catch (UnauthorizedAccessException ex)
+  {
+    return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+  }
+  catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+  {
+    return Results.BadRequest(new { error = ex.Message });
+  }
+
+  approval.TargetRelativePath = cleanPath;
+  await db.SaveChangesAsync();
+
+  return Results.Ok(approval);
 });
 
 
@@ -444,6 +521,8 @@ record AgentProposeEditRequest(
 );
 
 record CreateSessionRequest(string? Title);
+
+record ExportApprovalRequest(string TargetRelativePath);
 
 
 public partial class Program { }

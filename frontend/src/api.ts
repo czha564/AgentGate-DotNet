@@ -33,6 +33,7 @@ export interface ApprovalSseEvent {
   Status: string;
   TargetRelativePath: string;
   TimestampUtc: string;
+  Actor?: string;
 }
 
 export interface CreateApprovalPayload {
@@ -181,4 +182,40 @@ export async function browseWorkspace(subPath = ""): Promise<WorkspaceBrowseResu
     throw new Error(data.error ?? "Failed to browse workspace");
   }
   return data as WorkspaceBrowseResult;
+}
+
+export async function exportApproval(
+  id: string,
+  targetRelativePath: string
+): Promise<ApprovalRequest> {
+  const res = await fetch(`${API_BASE}/api/approvals/${id}/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targetRelativePath }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error ?? `Export failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function downloadWorkspaceFile(relativePath: string): Promise<void> {
+  const url = `${API_BASE}/api/workspace/download?relativePath=${encodeURIComponent(relativePath)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error ?? `Download failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const normalized = relativePath.replaceAll("\\", "/");
+  link.href = objectUrl;
+  link.download = normalized.split("/").pop() || "deliverable.txt";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
 }

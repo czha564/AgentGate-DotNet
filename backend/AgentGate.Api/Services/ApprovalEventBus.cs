@@ -9,7 +9,8 @@ public record ApprovalEvent(
     Guid ApprovalId,
     string Status,
     string TargetRelativePath,
-    DateTime TimestampUtc
+    DateTime TimestampUtc,
+    string? Actor = null
 );
 
 public class ApprovalEventBus
