@@ -36,6 +36,12 @@ export default function App() {
   const [isCreatingSession, setIsCreatingSession] = useState<boolean>(false);
 
 
+  // 2 / 6 / 8: 模式、当前操作人、审批前编辑内容与备注
+  const [mode, setMode] = useState<"rewrite" | "summarize">("rewrite");
+  const [currentUser, setCurrentUser] = useState<string>("Alice");
+  const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+
   // Gemini instruction state
   const [instruction, setInstruction] = useState(
     "Update this note to include a 3-item deployment checklist and a short sign-off line at the end."
@@ -143,19 +149,36 @@ export default function App() {
     loadBrowsePath("");
   }
 
+  function parseSourcePaths(json?: string): string[] {
+    if (!json) return [];
+    try {
+      const parsed = JSON.parse(json);
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function formatAuditLine(item: ApprovalRequest): string {
+    const requested = item.requestedBy || "Operator";
+    const modified = item.modifiedBy ? ` · Edited by ${item.modifiedBy}` : "";
+    if (item.status === "Pending") {
+      return `Drafted by ${requested}${modified}`;
+    }
+    const reviewed = item.reviewedBy || "Reviewer";
+    if (requested === reviewed) {
+      return `Drafted & ${item.status} by ${reviewed}${modified}`;
+    }
+    return `Drafted by ${requested} → ${item.status} by ${reviewed}${modified}`;
+  }
+
   function handleSelectBrowsedFile(relativePath: string) {
     setSelectedFiles((prev) =>
       prev.includes(relativePath) ? prev : [...prev, relativePath]
     );
 
-    const root = browseData?.rootDisplay ?? "";
-    const lastSlash = relativePath.lastIndexOf("/");
-    const parentDir = lastSlash >= 0 ? relativePath.slice(0, lastSlash) : "";
-    const fullDir = parentDir
-      ? `${root}\\${parentDir.replaceAll("/", "\\")}`
-      : root;
-
-    setTargetPath(fullDir);
+    // 修复：使用相对文件路径，而不是本地 Windows 目录路径
+    setTargetPath((prev) => (prev.trim() ? prev : relativePath));
 
     setIsBrowserOpen(false);
     setError("");
@@ -177,16 +200,25 @@ export default function App() {
       setError("Please create or select a session first.");
       return;
     }
+    if (!targetPath.trim()) {
+      setError("Please enter a Target Path (existing file to overwrite, or new filename to export).");
+      return;
+    }
     setError("");
     setNotice("");
     setLoading(true);
     try {
       const created = await proposeEdit(activeSessionId, {
-        targetRelativePath: targetPath,
+        targetRelativePath: targetPath.trim(),
         instruction,
+        sourcePaths: selectedFiles.length > 0 ? selectedFiles : undefined,
+        mode,
+        requestedBy: currentUser,
       });
       setApprovals((prev) => [created, ...prev]);
-      setNotice(`Gemini proposal created for ${created.targetRelativePath} (Pending approval).`);
+      setNotice(
+        `Gemini ${mode} proposal created for ${created.targetRelativePath} (Pending approval).`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to propose edit");
     } finally {
@@ -194,12 +226,32 @@ export default function App() {
     }
   }
 
-  async function handleDecision(id: string, decision: "Approve" | "Reject") {
+  async function handleDecision(item: ApprovalRequest, decision: "Approve" | "Reject") {
     setError("");
     setNotice("");
+    const edited = draftEdits[item.id];
+    const hasEdit = edited !== undefined && edited !== item.proposedContent;
+    const note = decisionNotes[item.id]?.trim();
+
     try {
-      const updated = await submitDecision(id, decision);
+      const updated = await submitDecision(item.id, {
+        decision,
+        reviewedBy: currentUser,
+        decisionNote: note || undefined,
+        editedContent: hasEdit ? edited : undefined,
+        modifiedBy: hasEdit ? currentUser : undefined,
+      });
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setDraftEdits((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      setDecisionNotes((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       setNotice(
         decision === "Approve"
           ? `Approved & written to ${updated.targetRelativePath}.`
@@ -221,9 +273,23 @@ export default function App() {
           <h1 className="app-title">AgentGate</h1>
           <p className="app-subtitle">Human-in-the-loop AI workspace</p>
         </div>
-        <span className={`sse-badge sse-${sseStatus}`}>
-          SSE: {sseStatus}
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.9rem" }}>
+            <span>User:</span>
+            <select
+              value={currentUser}
+              onChange={(e) => setCurrentUser(e.target.value)}
+              style={{ padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+            >
+              <option value="Alice">Alice</option>
+              <option value="Bob">Bob</option>
+              <option value="Carol">Carol</option>
+            </select>
+          </label>
+          <span className={`sse-badge sse-${sseStatus}`}>
+            SSE: {sseStatus}
+          </span>
+        </div>
       </header>
 
       {error && <div className="error-banner">{error}</div>}
@@ -317,13 +383,17 @@ export default function App() {
             </button>
 
             <label className="field">
-              <span>Target Path</span>
+              <span>Target Path (relative)</span>
               <input
                 type="text"
+                placeholder="e.g. ClientA/note.md (overwrite) or ClientA/summary.md (new file)"
                 value={targetPath}
                 onChange={(e) => setTargetPath(e.target.value)}
                 required
               />
+              <small style={{ color: "#64748b", fontSize: "0.8rem" }}>
+                Existing file path = overwrite on Approve · New filename = export new file
+              </small>
             </label>
           </div>
 
@@ -366,6 +436,18 @@ export default function App() {
           <h2>3. Ask Gemini to Propose Edit</h2>
           <form className="approval-form" onSubmit={handleProposeEdit}>
             <label className="field">
+              <span>Mode</span>
+              <select
+                value={mode}
+                onChange={(e) => setMode(e.target.value as "rewrite" | "summarize")}
+                style={{ padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+              >
+                <option value="rewrite">Rewrite / Merge into target file</option>
+                <option value="summarize">Summarize selected files into report</option>
+              </select>
+            </label>
+
+            <label className="field">
               <span>Instruction</span>
               <textarea
                 rows={3}
@@ -397,34 +479,78 @@ export default function App() {
             <p className="empty-text">No approval requests for this session yet.</p>
           ) : (
             <div className="approval-list">
-              {visibleApprovals.map((item) => (
-                <article key={item.id} className="approval-card">
-                  <div className="approval-top">
-                    <code className="path-tag">{item.targetRelativePath}</code>
-                    <span className={`status-badge status-${item.status.toLowerCase()}`}>
-                      {item.status}
-                    </span>
-                  </div>
-                  <p className="approval-reason">{item.reason}</p>
-                  <pre className="content-preview">{item.proposedContent}</pre>
-                  {item.status === "Pending" && (
-                    <div className="action-row">
-                      <button
-                        className="btn btn-approve"
-                        onClick={() => handleDecision(item.id, "Approve")}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        className="btn btn-reject"
-                        onClick={() => handleDecision(item.id, "Reject")}
-                      >
-                        Reject
-                      </button>
+              {visibleApprovals.map((item) => {
+                const sources = parseSourcePaths(item.sourcePathsJson);
+                const currentDraft = draftEdits[item.id] ?? item.proposedContent;
+
+                return (
+                  <article key={item.id} className="approval-card">
+                    <div className="approval-top">
+                      <code className="path-tag">{item.targetRelativePath}</code>
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        {item.mode && (
+                          <span className="status-badge" style={{ background: "#e2e8f0", color: "#334155" }}>
+                            {item.mode}
+                          </span>
+                        )}
+                        <span className={`status-badge status-${item.status.toLowerCase()}`}>
+                          {item.status}
+                        </span>
+                      </div>
                     </div>
-                  )}
-                </article>
-              ))}
+
+                    <p className="approval-reason">{item.reason}</p>
+
+                    <div style={{ fontSize: "0.82rem", color: "#475569", marginBottom: "8px" }}>
+                      <div>{formatAuditLine(item)}</div>
+                      {sources.length > 0 && (
+                        <div>Sources ({sources.length}): {sources.join(", ")}</div>
+                      )}
+                      {item.decisionNote && <div>Note: {item.decisionNote}</div>}
+                    </div>
+
+                    {item.status === "Pending" ? (
+                      <>
+                        <textarea
+                          rows={8}
+                          className="content-preview"
+                          style={{ width: "100%", fontFamily: "monospace", boxSizing: "border-box" }}
+                          value={currentDraft}
+                          onChange={(e) =>
+                            setDraftEdits((prev) => ({ ...prev, [item.id]: e.target.value }))
+                          }
+                        />
+                        <input
+                          type="text"
+                          className="text-input"
+                          style={{ width: "100%", marginTop: "8px", boxSizing: "border-box" }}
+                          placeholder="Optional decision note..."
+                          value={decisionNotes[item.id] ?? ""}
+                          onChange={(e) =>
+                            setDecisionNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
+                          }
+                        />
+                        <div className="action-row" style={{ marginTop: "8px" }}>
+                          <button
+                            className="btn btn-approve"
+                            onClick={() => handleDecision(item, "Approve")}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            className="btn btn-reject"
+                            onClick={() => handleDecision(item, "Reject")}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <pre className="content-preview">{item.proposedContent}</pre>
+                    )}
+                  </article>
+                );
+              })}
             </div>
           )}
 

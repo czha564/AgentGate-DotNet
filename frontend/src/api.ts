@@ -12,9 +12,17 @@ export interface ApprovalRequest {
   targetRelativePath: string;
   proposedContent: string;
   reason: string;
-  status: "Pending" | "Approved" | "Rejected" | string;
+  status: string;
   createdAtUtc: string;
   decidedAtUtc: string | null;
+  // 新增 2 / 6 / 8 字段
+  mode?: string;
+  sourcePathsJson?: string;
+  requestedBy?: string;
+  modifiedBy?: string | null;
+  lastEditedAtUtc?: string | null;
+  reviewedBy?: string | null;
+  decisionNote?: string | null;
 }
 
 // 对应后端 SSE JsonSerializer.Serialize(evt) 的默认 PascalCase 输出
@@ -41,6 +49,17 @@ export interface SaveWorkspaceFilePayload {
 export interface ProposeEditPayload {
   targetRelativePath: string;
   instruction: string;
+  sourcePaths?: string[];
+  mode?: "rewrite" | "summarize";
+  requestedBy?: string;
+}
+
+export interface SubmitDecisionPayload {
+  decision: "Approve" | "Reject";
+  reviewedBy?: string;
+  decisionNote?: string;
+  editedContent?: string;
+  modifiedBy?: string;
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {
@@ -105,7 +124,11 @@ export async function proposeEdit(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return handleResponse<ApprovalRequest>(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error ?? `Request failed (${res.status})`);
+  }
+  return res.json();
 }
 
 export async function createApproval(
@@ -121,15 +144,19 @@ export async function createApproval(
 }
 
 export async function submitDecision(
-  approvalId: string,
-  decision: "Approve" | "Reject"
+  id: string,
+  payload: SubmitDecisionPayload
 ): Promise<ApprovalRequest> {
-  const res = await fetch(`${API_BASE}/api/approvals/${approvalId}/decision`, {
+  const res = await fetch(`${API_BASE}/api/approvals/${id}/decision`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify(payload),
   });
-  return handleResponse<ApprovalRequest>(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error ?? `Request failed (${res.status})`);
+  }
+  return res.json();
 }
 
 export interface WorkspaceBrowseEntry {
