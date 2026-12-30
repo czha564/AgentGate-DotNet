@@ -209,7 +209,8 @@ app.MapPost("/api/sessions/{sessionId:guid}/approvals", async (
       ApprovalId: approval.Id,
       Status: approval.Status,
       TargetRelativePath: approval.TargetRelativePath,
-      TimestampUtc: DateTime.UtcNow
+      TimestampUtc: DateTime.UtcNow,
+      Actor: approval.RequestedBy
   ));
 
 
@@ -302,7 +303,8 @@ app.MapPost("/api/approvals/{id:guid}/decision", async (
       ApprovalId: updated.Id,
       Status: updated.Status,
       TargetRelativePath: updated.TargetRelativePath,
-      TimestampUtc: decidedAt
+      TimestampUtc: decidedAt,
+      Actor: updated.ReviewedBy
   ));
 
   return Results.Ok(updated);
@@ -438,7 +440,8 @@ app.MapPost("/api/sessions/{sessionId:guid}/agent/propose-edit", async (
       ApprovalId: approval.Id,
       Status: approval.Status,
       TargetRelativePath: approval.TargetRelativePath,
-      TimestampUtc: DateTime.UtcNow
+      TimestampUtc: DateTime.UtcNow,
+      Actor: approval.RequestedBy
   ));
 
   return Results.Created($"/api/approvals/{approval.Id}", approval);

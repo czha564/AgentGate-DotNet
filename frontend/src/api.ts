@@ -33,6 +33,7 @@ export interface ApprovalSseEvent {
   Status: string;
   TargetRelativePath: string;
   TimestampUtc: string;
+  Actor?: string;
 }
 
 export interface CreateApprovalPayload {
