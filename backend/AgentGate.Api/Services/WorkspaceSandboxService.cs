@@ -167,9 +167,26 @@ public class WorkspaceSandboxService
     );
   }
 
+  public string ResolveSafeWritePath(string pathInput)
+  {
+    var fullPath = ResolveSafePath(pathInput);
+    var rel = Path.GetRelativePath(_rootPath, fullPath).Replace('\\', '/');
+    var directorySegments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1);
+
+    if (directorySegments.Any(s =>
+            s.Equals("source", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("sources", StringComparison.OrdinalIgnoreCase)))
+    {
+      throw new InvalidOperationException(
+          "Cannot save generated files into the Source/Sources folder. Please use Outputs/ instead.");
+    }
+
+    return fullPath;
+  }
+
   public async Task WriteTextAsync(string relativePath, string content, CancellationToken ct = default)
   {
-    var safePath = ResolveSafePath(relativePath);
+    var safePath = ResolveSafeWritePath(relativePath);
     var dir = Path.GetDirectoryName(safePath);
     if (!string.IsNullOrEmpty(dir))
       Directory.CreateDirectory(dir);
