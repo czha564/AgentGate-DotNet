@@ -15,10 +15,17 @@ import {
 } from "./api";
 import "./App.css";
 
-function getParentFolder(relativePath: string): string {
-  const normalized = relativePath.replace(/\\/g, "/");
+function suggestOutputPath(selectedFile?: string): string {
+  if (!selectedFile) return "Outputs/";
+  const normalized = selectedFile.replace(/\\/g, "/");
   const lastSlash = normalized.lastIndexOf("/");
-  return lastSlash >= 0 ? normalized.slice(0, lastSlash + 1) : "";
+  const folder = lastSlash >= 0 ? normalized.slice(0, lastSlash) : "";
+
+  // 把 .../Source 或 .../Sources（含顶层 Source/Sources）替换为 Outputs
+  const outputFolder = folder.replace(/(^|\/)sources?$/i, "$1Outputs");
+  return outputFolder === folder
+    ? `${folder ? `${folder}/` : ""}Outputs/`
+    : `${outputFolder}/`;
 }
 
 export default function App() {
@@ -294,7 +301,7 @@ export default function App() {
     );
 
     if (!targetPath.trim()) {
-      setTargetPathForActive(getParentFolder(relativePath));
+      setTargetPathForActive(suggestOutputPath(relativePath));
     }
     setError("");
   }
@@ -338,8 +345,8 @@ export default function App() {
 
     // 点 Run / Generate 时，不再读取 6. Deliverables 的 targetPath
     const draftTargetPath = selectedFiles[0]
-      ? `${getParentFolder(selectedFiles[0])}unsaved-draft.md`
-      : "unsaved-draft.md";
+      ? `${suggestOutputPath(selectedFiles[0])}unsaved-draft.md`
+      : "Outputs/unsaved-draft.md";
 
     setLoading(true);
     try {
