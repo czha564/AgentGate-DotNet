@@ -6,9 +6,13 @@ using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var dbPath = Path.Combine(builder.Environment.ContentRootPath, "agentgate.db");
+var defaultDbPath = Path.Combine(builder.Environment.ContentRootPath, "agentgate.db");
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? $"Data Source={defaultDbPath}";
+
 builder.Services.AddDbContext<AgentGateDbContext>(options =>
-    options.UseSqlite($"Data Source={dbPath}"));
+    options.UseSqlite(connectionString));
+
 
 builder.Services.AddSingleton<WorkspaceSandboxService>();
 

@@ -1,0 +1,36 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: agentgate-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - AllowedBaseRoot=/data/workspaces
+      - Gemini__ApiKey=${GEMINI_API_KEY}
+      - ConnectionStrings__DefaultConnection=Data Source=/data/db/agentgate.db
+    volumes:
+      - ./workspaces:/data/workspaces:rw
+      - ./db:/data/db:rw
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    networks:
+      - app_net
+      - backend_internal
+
+networks:
+  app_net:
+    driver: bridge
+  backend_internal:
+    internal: true

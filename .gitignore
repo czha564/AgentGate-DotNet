@@ -430,3 +430,5 @@ FodyWeavers.xsd
 *.db-shm
 *.db-wal
 workspaces/
+
+.env.*
