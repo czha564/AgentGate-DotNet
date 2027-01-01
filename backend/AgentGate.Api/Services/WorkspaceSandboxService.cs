@@ -64,6 +64,7 @@ public class WorkspaceSandboxService
     if (!AllowedExtensions.Contains(ext))
       throw new InvalidOperationException($"不支持的文件类型: {ext}（仅允许 .md, .txt, .csv）");
 
+    WorkspaceSecurityGuard.EnsureNoSymlinkEscape(_rootPath, _rootWithSep, fullPath);
     return fullPath;
   }
 
@@ -89,6 +90,7 @@ public class WorkspaceSandboxService
     if (!isRoot && !fullPath.StartsWith(_rootWithSep, StringComparison.OrdinalIgnoreCase))
       throw new UnauthorizedAccessException("禁止访问工作区以外的目录。");
 
+    WorkspaceSecurityGuard.EnsureNoSymlinkEscape(_rootPath, _rootWithSep, fullPath);
     return fullPath;
   }
 
@@ -170,28 +172,14 @@ public class WorkspaceSandboxService
   public string ResolveSafeWritePath(string pathInput)
   {
     var fullPath = ResolveSafePath(pathInput);
-    var rel = Path.GetRelativePath(_rootPath, fullPath).Replace('\\', '/');
-    var directorySegments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1);
-
-    if (directorySegments.Any(s =>
-            s.Equals("source", StringComparison.OrdinalIgnoreCase) ||
-            s.Equals("sources", StringComparison.OrdinalIgnoreCase)))
-    {
-      throw new InvalidOperationException(
-          "Cannot save generated files into the Source/Sources folder. Please use Outputs/ instead.");
-    }
-
+    WorkspaceSecurityGuard.EnsureNotProtectedWritePath(_rootPath, fullPath);
     return fullPath;
   }
 
-  public async Task WriteTextAsync(string relativePath, string content, CancellationToken ct = default)
+  public Task<string> WriteTextAsync(string relativePath, string content, CancellationToken ct = default)
   {
     var safePath = ResolveSafeWritePath(relativePath);
-    var dir = Path.GetDirectoryName(safePath);
-    if (!string.IsNullOrEmpty(dir))
-      Directory.CreateDirectory(dir);
-
-    await File.WriteAllTextAsync(safePath, content, ct);
+    return WorkspaceSecurityGuard.WriteTextAtomicAsync(_rootPath, _rootWithSep, safePath, content, ct);
   }
 
   public async Task<string> ReadTextAsync(string relativePath, CancellationToken ct = default)
